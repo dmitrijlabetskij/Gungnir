@@ -55,7 +55,7 @@ pub fn run() -> Result<()> {
             "Маршрутизация",
             "Выход",
         ];
-        let Some(choice) = screen.menu("WARP → VPS", &summary, &mut selected, actions.len(), |i| actions[i].into())? else {
+        let Some(choice) = screen.menu(crate::APP_NAME, &summary, &mut selected, actions.len(), |i| actions[i].into())? else {
             return Ok(());
         };
         let result = match choice {

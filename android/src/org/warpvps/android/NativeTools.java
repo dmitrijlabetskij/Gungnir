@@ -121,7 +121,7 @@ final class NativeTools {
             List<String> addresses=new ArrayList<>();
             for(InetAddress ip:InetAddress.getAllByName("api.cloudflareclient.com")) addresses.add(ip.getHostAddress());
             ProcessBuilder builder=new ProcessBuilder(binary("libwarp_android.so"),"register","-","--config",file.getAbsolutePath(),
-                    "register","--accept-tos","--model","Android","--name","Warp-VPS Android");
+                    "register","--accept-tos","--model","Android","--name",context.getApplicationInfo().loadLabel(context.getPackageManager())+" Android");
             builder.environment().put("WARP_REGISTRATION_IPS",String.join(",",addresses));
             Process child=builder.redirectOutput(new File("/dev/null")).redirectError(new File("/dev/null")).start();
             try {

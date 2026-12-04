@@ -3,7 +3,7 @@
 set -euo pipefail
 
 if [[ $# != 1 || ! -x "$1" ]]; then
-  echo "Использование: $0 /путь/к/Warp-VPS.AppImage" >&2
+  echo "Использование: $0 /путь/к/Gungnir.AppImage" >&2
   exit 2
 fi
 app="$(realpath -- "$1")"
@@ -41,4 +41,4 @@ timeout --kill-after=8s 150s pasta --config-net -4 -t none -u none -T none -U no
     curl --disable --noproxy "*" --silent --fail --connect-timeout 4 --max-time 8 \
       --output /dev/null --write-out "Трафик через TUN (HTTP %{http_code})\n" \
       https://1.1.1.1/cdn-cgi/trace
-  ' warp-vps-live "$work/config" "$app"
+  ' gungnir-live "$work/config" "$app"

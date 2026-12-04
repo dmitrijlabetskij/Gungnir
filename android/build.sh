@@ -60,14 +60,14 @@ python3 "$android_dir/native/adapt-usque.py" "$work/usque"
 unzip -p "$work/xray.zip" xray > "$work/stage/lib/arm64-v8a/libwarp_xray.so"
 tar -xOzf "$work/sing.tar.gz" sing-box-1.14.4-android-arm64/sing-box > "$work/stage/lib/arm64-v8a/libwarp_sing.so"
 tar -xOzf "$work/sing.tar.gz" sing-box-1.14.4-android-arm64/LICENSE > "$work/stage/assets/licenses/sing-box.txt"
-cp "$root/LICENSE" "$work/stage/assets/licenses/Warp-VPS.txt"
+cp "$root/LICENSE" "$work/stage/assets/licenses/Gungnir.txt"
 cp "$work/usque/LICENSE.md" "$work/stage/assets/licenses/usque.txt"
 unzip -p "$work/xray.zip" LICENSE > "$work/stage/assets/licenses/Xray.txt"
 cp "$android_dir/THIRD_PARTY_NOTICES.md" "$work/stage/assets/licenses/Notices.md"
 
 mkdir -p "$work/res/drawable-nodpi"
 cp -r "$android_dir/res/." "$work/res"
-cp "$root/packaging/warp-vps.png" "$work/res/drawable-nodpi/warp_vps.png"
+cp "$root/packaging/gungnir.png" "$work/res/drawable-nodpi/gungnir.png"
 "$tool_dir/aapt2" compile --dir "$work/res" -o "$work/res.zip"
 "$tool_dir/aapt2" link -I "$platform" --manifest "$android_dir/AndroidManifest.xml" \
     -o "$work/unsigned.apk" "$work/res.zip"
@@ -81,9 +81,9 @@ mapfile -d '' classes < <(find "$work/classes" -name '*.class' -print0)
 key="${ANDROID_DEBUG_KEYSTORE:-$out/warp-vps-android-debug.jks}"
 if [[ ! -f "$key" ]]; then
     "$keytool" -genkeypair -keystore "$key" -storepass android -keypass android -alias androiddebugkey \
-        -dname 'CN=Warp-VPS Debug,O=Warp-VPS,C=US' -keyalg RSA -keysize 2048 -validity 3650
+        -dname 'CN=Gungnir Debug,O=Gungnir,C=US' -keyalg RSA -keysize 2048 -validity 3650
 fi
-apk="$out/Warp-VPS-Android-0.1.0-alpha3-arm64-v8a.apk"
+apk="$out/Gungnir-Android-0.1.0-alpha4-arm64-v8a.apk"
 "$tool_dir/apksigner" sign --ks "$key" --ks-key-alias androiddebugkey --ks-pass pass:android \
     --key-pass pass:android --out "$apk" "$work/aligned.apk"
 "$tool_dir/apksigner" verify --verbose "$apk"

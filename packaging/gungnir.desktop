@@ -1,0 +1,9 @@
+[Desktop Entry]
+Name=Gungnir
+Comment=VPN client using MASQUE over Cloudflare WARP
+Exec=AppRun
+Icon=gungnir
+Terminal=true
+Type=Application
+Categories=Network;
+Keywords=VPN;WARP;MASQUE;sing-box;Xray;

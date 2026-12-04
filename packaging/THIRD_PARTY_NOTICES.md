@@ -1,6 +1,6 @@
 # Third-party components
 
-This AppImage packages separate upstream executables; it does not link their code into `warp-vps`. The links below identify the upstream projects, their source and license terms.
+This AppImage packages separate upstream executables; it does not link their code into `gungnir`. The links below identify the upstream projects, their source and license terms.
 
 - **sing-box** — GPL-3.0-or-later. Source and license: <https://github.com/SagerNet/sing-box>. The upstream project has an additional restriction on use of its name/association; this client is independently named and is not an official SagerNet product.
 - **Xray-core** — MPL-2.0. Source and license: <https://github.com/XTLS/Xray-core>.

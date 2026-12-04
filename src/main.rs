@@ -27,6 +27,7 @@ mod warp;
 
 use engine::Engine;
 
+const APP_NAME: &str = "Gungnir";
 const RUN_DIR: &str = "/run/warp-vps-client";
 const SYSTEM_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 
@@ -101,15 +102,15 @@ fn run() -> Result<(), String> {
             Ok(())
         }
         "--version" | "-V" => {
-            println!("warp-vps {}", env!("CARGO_PKG_VERSION"));
+            println!("{APP_NAME} {}", env!("CARGO_PKG_VERSION"));
             Ok(())
         }
         "import-warp" => {
-            let source = args.next().ok_or("Использование: warp-vps import-warp <awg.conf>")?;
+            let source = args.next().ok_or("Использование: gungnir import-warp <awg.conf>")?;
             import_warp(Path::new(&source))
         }
         "import-exit" => {
-            let source = args.next().ok_or("Использование: warp-vps import-exit <vless://...|hysteria2://...>")?;
+            let source = args.next().ok_or("Использование: gungnir import-exit <vless://...|hysteria2://...>")?;
             import_exit(&source)
         }
         "show-config" => show_config(),
@@ -121,7 +122,7 @@ fn run() -> Result<(), String> {
         "ping" => proxy::ping(),
         "masque-register" => masque::register(),
         "masque-import" => {
-            let path = args.next().ok_or("использование: warp-vps masque-import <usque.json>")?;
+            let path = args.next().ok_or("использование: gungnir masque-import <usque.json>")?;
             masque::import(Path::new(&path))
         }
         "warp-transport" => match args.next() {
@@ -178,7 +179,7 @@ fn run() -> Result<(), String> {
         "--root-start" => root_start(),
         "--masque-relay" => relay::run(args),
         "--root-stop" => root_stop(),
-        other => Err(format!("Неизвестная команда «{other}». Запустите `warp-vps help`.")),
+        other => Err(format!("Неизвестная команда «{other}». Запустите `gungnir help`.")),
     }
 }
 
@@ -200,7 +201,7 @@ fn save_exit(uri: &str) -> Result<ExitConfig, String> {
 
 fn print_help() {
     println!(
-        "warp-vps — WARP (AmneziaWG) → VPS (sing-box / Xray)\n\n\
+        "{APP_NAME} — WARP (MASQUE) → VPS (sing-box / Xray)\n\n\
          Без аргументов открывается TUI с настройками и подписками.\n\n\
          Команды:\n\
          import-warp <awg.conf>     импорт рабочего AmneziaWG-конфига WARP\n\
@@ -497,7 +498,7 @@ fn looks_like_uuid(s: &str) -> bool {
 fn load_exit() -> Result<ExitConfig, String> {
     let path = profile_path();
     let bytes = read_private_file_as(&path, effective_uid())
-        .map_err(|_| format!("сначала импортируйте ссылку через warp-vps import-exit <URI> (ожидался {})", path.display()))?;
+        .map_err(|_| format!("сначала импортируйте ссылку через gungnir import-exit <URI> (ожидался {})", path.display()))?;
     let uri = String::from_utf8(bytes).map_err(|_| "сохранённая ссылка не является UTF-8")?;
     let uri = uri.trim();
     if uri.len() > 16 * 1024 { return Err("ссылка профиля слишком длинная".into()); }

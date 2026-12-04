@@ -1,13 +1,13 @@
 [package]
-name = "warp-vps-client"
-version = "0.1.15"
+name = "gungnir"
+version = "0.1.16"
 edition = "2024"
 rust-version = "1.89"
 license = "MIT"
 description = "Linux client chaining WARP MASQUE with sing-box or Xray"
 
 [[bin]]
-name = "warp-vps"
+name = "gungnir"
 path = "src/main.rs"
 
 [profile.release]

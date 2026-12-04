@@ -57,6 +57,7 @@ public final class WarpService extends VpnService {
     private final AtomicInteger generation = new AtomicInteger();
     private ConnectivityManager connectivity;
     private NotificationManager notifications;
+    private String appName;
     private SharedPreferences preferences;
     private Session session;
     private volatile Network selectedNetwork;
@@ -88,7 +89,8 @@ public final class WarpService extends VpnService {
         preferences = getSharedPreferences(PREFERENCES, MODE_PRIVATE);
         connectivity = getSystemService(ConnectivityManager.class);
         notifications = getSystemService(NotificationManager.class);
-        notifications.createNotificationChannel(new NotificationChannel(CHANNEL, "Туннель Warp‑VPS",
+        appName = getApplicationInfo().loadLabel(getPackageManager()).toString();
+        notifications.createNotificationChannel(new NotificationChannel(CHANNEL, "Туннель " + appName,
                 NotificationManager.IMPORTANCE_LOW));
         executor.setRemoveOnCancelPolicy(true);
         networks = new ConnectivityManager.NetworkCallback() {
@@ -294,7 +296,7 @@ public final class WarpService extends VpnService {
                 PendingIntent.FLAG_IMMUTABLE);
         PendingIntent stop = PendingIntent.getService(this, 1, new Intent(this, WarpService.class).setAction(STOP),
                 PendingIntent.FLAG_IMMUTABLE);
-        return new Notification.Builder(this, CHANNEL).setContentTitle("Warp‑VPS").setContentText(detail)
+        return new Notification.Builder(this, CHANNEL).setContentTitle(appName).setContentText(detail)
                 .setSmallIcon(android.R.drawable.stat_sys_upload_done).setContentIntent(open)
                 .setOngoing(true).addAction(0, "Отключить", stop).build();
     }
@@ -330,7 +332,7 @@ public final class WarpService extends VpnService {
             new SecureRandom().nextBytes(random);
             password = android.util.Base64.encodeToString(random,
                     android.util.Base64.NO_WRAP | android.util.Base64.NO_PADDING | android.util.Base64.URL_SAFE);
-            tun = new Builder().setSession("Warp‑VPS").setMtu(1280)
+            tun = new Builder().setSession(appName).setMtu(1280)
                     .addAddress("172.29.2.1", 30).addRoute("0.0.0.0", 0)
                     .addAddress("fd21:42:72::1", 126).addRoute("::", 0)
                     .addDnsServer("1.1.1.1").setUnderlyingNetworks(new Network[]{network}).establish();

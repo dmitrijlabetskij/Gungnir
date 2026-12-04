@@ -1,4 +1,4 @@
 #!/bin/sh
 HERE="$(dirname "$(readlink -f "$0")")"
 export WARP_VPS_BUNDLE=1
-exec "$HERE/usr/bin/warp-vps" "$@"
+exec "$HERE/usr/bin/gungnir" "$@"

@@ -158,7 +158,7 @@ pub fn register() -> Result<(), String> {
     if !path.try_exists().map_err(|e| e.to_string())? {
         let timeout = find_system_tool("timeout").ok_or("для регистрации нужна команда timeout")?;
         let result = Command::new(timeout).args(["--kill-after=2s", "35s"])
-            .arg(binary).arg("--config").arg(&path).args(["register", "--accept-tos"])
+            .arg(binary).arg("--config").arg(&path).args(["register", "--accept-tos", "--name", crate::APP_NAME])
             .stdin(Stdio::null()).output().map_err(|e| e.to_string())?;
         if !result.status.success() {
             let text = String::from_utf8_lossy(&result.stderr).to_ascii_lowercase();

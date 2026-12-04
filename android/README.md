@@ -1,4 +1,4 @@
-# Warp‑VPS для Android
+# Gungnir для Android
 
 Приложение для Android 8+ на устройствах ARM64. При обновлении с предыдущего APK, подписанного тем же ключом, сохранённый профиль MASQUE и выбранный VPS остаются в приложении.
 
@@ -16,7 +16,7 @@
 
 ```bash
 ./android/build.sh
-adb install -r dist/Warp-VPS-Android-0.1.0-alpha3-arm64-v8a.apk
+adb install -r dist/Gungnir-Android-0.1.0-alpha4-arm64-v8a.apk
 ```
 
 Сборка использует локальный отладочный ключ в `dist`. Для проверки переключите телефон с Wi‑Fi на мобильную сеть, дождитесь переподключения и запустите «Пинг через прокси».

@@ -155,7 +155,7 @@ public final class MainActivity extends Activity {
     }
 
     private void connection() {
-        frame("Warp‑VPS",true);
+        frame(getApplicationInfo().loadLabel(getPackageManager()).toString(),true);
         LinearLayout card=card(content);
         status=text(WarpService.status,19,GREEN);
         status.setTypeface(Typeface.DEFAULT,Typeface.BOLD);

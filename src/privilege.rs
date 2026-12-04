@@ -20,7 +20,7 @@ impl StagingDir {
         for parent in candidates.filter(|path| path.is_absolute()) {
             let result = Command::new(&mktemp)
                 .arg("-d")
-                .arg(parent.join("warp-vps.XXXXXXXXXX"))
+                .arg(parent.join("gungnir.XXXXXXXXXX"))
                 .output()
                 .map_err(|e| format!("не удалось запустить mktemp: {e}"))?;
             if !result.status.success() {
@@ -72,8 +72,8 @@ struct Helper {
 
 impl Helper {
     fn new(action: &str, engine: Option<Engine>) -> Result<Self, String> {
-        let exe = env::current_exe().map_err(|e| format!("не удалось найти warp-vps: {e}"))?;
-        let app_bin = exe.parent().ok_or("не удалось определить каталог warp-vps")?;
+        let exe = env::current_exe().map_err(|e| format!("не удалось найти Gungnir: {e}"))?;
+        let app_bin = exe.parent().ok_or("не удалось определить каталог Gungnir")?;
         // Copy AppImage files before asking polkit to cross the FUSE boundary.
         let staging = if env::var_os("WARP_VPS_BUNDLE").is_some() && effective_uid() != 0 {
             Some(StagingDir::new()?)

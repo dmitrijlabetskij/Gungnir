@@ -4,7 +4,7 @@ umask 022
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ARCH="${ARCH:-x86_64}"
-BUILD_DIR="$(mktemp -d "${TMPDIR:-/tmp}/warp-vps-appimage.XXXXXX")"
+BUILD_DIR="$(mktemp -d "${TMPDIR:-/tmp}/gungnir-appimage.XXXXXX")"
 APPDIR="$BUILD_DIR/AppDir"
 OUT="$ROOT/dist"
 trap 'rm -rf "$BUILD_DIR"' EXIT
@@ -49,28 +49,28 @@ if [[ -z "$USQUE_BIN" || ! -x "$USQUE_BIN" ]]; then
 fi
 
 mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/share/applications" \
-  "$APPDIR/usr/share/licenses/Warp-VPS" "$APPDIR/usr/share/licenses/wgcf" "$APPDIR/usr/share/licenses/usque" \
+  "$APPDIR/usr/share/licenses/Gungnir" "$APPDIR/usr/share/licenses/wgcf" "$APPDIR/usr/share/licenses/usque" \
   "$APPDIR/usr/share/icons/hicolor/scalable/apps" "$OUT"
 chmod 0755 "$APPDIR"
-install -m 0644 "$ROOT/LICENSE" "$APPDIR/usr/share/licenses/Warp-VPS/LICENSE"
+install -m 0644 "$ROOT/LICENSE" "$APPDIR/usr/share/licenses/Gungnir/LICENSE"
 install -m 0644 "$ROOT/packaging/wgcf-LICENSE" "$APPDIR/usr/share/licenses/wgcf/LICENSE"
 install -m 0644 "$ROOT/packaging/usque-LICENSE" "$APPDIR/usr/share/licenses/usque/LICENSE"
 
 cargo build --manifest-path "$ROOT/Cargo.toml" --locked --release --target-dir "$BUILD_DIR/target"
-install -m 0755 "$BUILD_DIR/target/release/warp-vps" "$APPDIR/usr/bin/warp-vps"
+install -m 0755 "$BUILD_DIR/target/release/gungnir" "$APPDIR/usr/bin/gungnir"
 install -m 0755 "$SING_BOX_BIN" "$APPDIR/usr/bin/sing-box"
 install -m 0755 "$XRAY_BIN" "$APPDIR/usr/bin/xray"
 install -m 0755 "$WGCF_BIN" "$APPDIR/usr/bin/wgcf"
 install -m 0755 "$USQUE_BIN" "$APPDIR/usr/bin/usque"
 # Keep executable bits explicit: AppImage uses these modes inside the SquashFS image.
-chmod 0755 "$APPDIR/usr/bin/warp-vps" "$APPDIR/usr/bin/sing-box" "$APPDIR/usr/bin/xray"
+chmod 0755 "$APPDIR/usr/bin/gungnir" "$APPDIR/usr/bin/sing-box" "$APPDIR/usr/bin/xray"
 install -m 0755 "$ROOT/packaging/AppRun" "$APPDIR/AppRun"
-install -m 0644 "$ROOT/packaging/warp-vps.desktop" "$APPDIR/warp-vps.desktop"
-install -m 0644 "$ROOT/packaging/warp-vps.desktop" "$APPDIR/usr/share/applications/warp-vps.desktop"
-install -m 0644 "$ROOT/packaging/warp-vps.svg" "$APPDIR/warp-vps.svg"
-install -m 0644 "$ROOT/packaging/warp-vps.svg" "$APPDIR/usr/share/icons/hicolor/scalable/apps/warp-vps.svg"
-install -m 0644 "$ROOT/packaging/warp-vps.png" "$APPDIR/warp-vps.png"
-ln -s warp-vps.png "$APPDIR/.DirIcon"
+install -m 0644 "$ROOT/packaging/gungnir.desktop" "$APPDIR/gungnir.desktop"
+install -m 0644 "$ROOT/packaging/gungnir.desktop" "$APPDIR/usr/share/applications/gungnir.desktop"
+install -m 0644 "$ROOT/packaging/gungnir.svg" "$APPDIR/gungnir.svg"
+install -m 0644 "$ROOT/packaging/gungnir.svg" "$APPDIR/usr/share/icons/hicolor/scalable/apps/gungnir.svg"
+install -m 0644 "$ROOT/packaging/gungnir.png" "$APPDIR/gungnir.png"
+ln -s gungnir.png "$APPDIR/.DirIcon"
 install -m 0644 "$ROOT/README.md" "$APPDIR/README.md"
 install -m 0644 "$ROOT/packaging/THIRD_PARTY_NOTICES.md" "$APPDIR/THIRD_PARTY_NOTICES.md"
 
@@ -85,6 +85,6 @@ if [[ -n "${APPIMAGE_RUNTIME_FILE:-}" ]]; then
   TOOL_ARGS+=(--runtime-file "$APPIMAGE_RUNTIME_FILE")
 fi
 # appimagetool itself can run without FUSE on a build machine.
-ARCH="$ARCH" APPIMAGE_EXTRACT_AND_RUN=1 "$APPIMAGETOOL_BIN" "${TOOL_ARGS[@]}" "$APPDIR" "$OUT/Warp-VPS-$VERSION-x86_64.AppImage"
-chmod 0755 "$OUT/Warp-VPS-$VERSION-x86_64.AppImage"
-echo "Создано: $OUT/Warp-VPS-$VERSION-x86_64.AppImage"
+ARCH="$ARCH" APPIMAGE_EXTRACT_AND_RUN=1 "$APPIMAGETOOL_BIN" "${TOOL_ARGS[@]}" "$APPDIR" "$OUT/Gungnir-$VERSION-x86_64.AppImage"
+chmod 0755 "$OUT/Gungnir-$VERSION-x86_64.AppImage"
+echo "Создано: $OUT/Gungnir-$VERSION-x86_64.AppImage"
