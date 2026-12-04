@@ -1,0 +1,25 @@
+[package]
+name = "warp-vps-client"
+version = "0.1.15"
+edition = "2024"
+rust-version = "1.89"
+license = "MIT"
+description = "Linux client chaining WARP MASQUE with sing-box or Xray"
+
+[[bin]]
+name = "warp-vps"
+path = "src/main.rs"
+
+[profile.release]
+lto = true
+strip = true
+codegen-units = 1
+panic = "abort"
+
+[dependencies]
+crossterm = { version = "0.29", default-features = false, features = ["bracketed-paste", "events"] }
+libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+signal-hook = "0.3"
+unicode-width = "0.2"

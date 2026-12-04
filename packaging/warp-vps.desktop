@@ -1,0 +1,9 @@
+[Desktop Entry]
+Name=WARP → VPS
+Comment=AmneziaWG WARP tunnel chained to your VPS
+Exec=AppRun
+Icon=warp-vps
+Terminal=true
+Type=Application
+Categories=Network;
+Keywords=VPN;WARP;AmneziaWG;sing-box;Xray;

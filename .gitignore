@@ -1,0 +1,4 @@
+/target/
+/AppDir/
+/dist/
+*.AppImage
