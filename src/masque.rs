@@ -227,18 +227,20 @@ impl Candidate {
 
 fn candidates(profile: &Value, mode: Mode) -> Vec<Candidate> {
     let ip = |field: &str| profile[field].as_str().and_then(|value| value.parse::<IpAddr>().ok());
-    if !mode.uses_relay() {
-        return [ip("endpoint_v4"), ip("endpoint_v6")].into_iter().flatten()
-            .map(|endpoint| Candidate { endpoint, split: None, sni: CONSUMER_SNI }).collect();
-    }
-    let endpoints = [Some(ip("endpoint_h2_v4").unwrap_or(H2_DEFAULT.into())), ip("endpoint_h2_v6")];
     let mut result = Vec::new();
-    for sni in [CONSUMER_SNI, TEAM_SNI] {
-        for endpoint in endpoints.into_iter().flatten() {
-            for split in [Split::Tcp, Split::TlsRecords] {
-                result.push(Candidate { endpoint, split: Some(split), sni });
+    if mode.uses_relay() {
+        let endpoints = [Some(ip("endpoint_h2_v4").unwrap_or(H2_DEFAULT.into())), ip("endpoint_h2_v6")];
+        for sni in [CONSUMER_SNI, TEAM_SNI] {
+            for endpoint in endpoints.into_iter().flatten() {
+                for split in [Split::Tcp, Split::TlsRecords] {
+                    result.push(Candidate { endpoint, split: Some(split), sni });
+                }
             }
         }
+    }
+    if mode != Mode::Http2 {
+        result.extend([ip("endpoint_v4"), ip("endpoint_v6")].into_iter().flatten()
+            .map(|endpoint| Candidate { endpoint, split: None, sni: CONSUMER_SNI }));
     }
     result
 }
@@ -557,7 +559,7 @@ mod tests {
     #[test]
     fn uses_distinct_pinned_endpoints_and_transports() {
         let profile = json!({"endpoint_v4":"162.159.198.1","endpoint_v6":"2606:4700:100::1"});
-        let dial = candidates(&profile, Mode::Auto);
+        let dial = candidates(&profile, Mode::Http2);
         assert_eq!(dial[0].split, Some(Split::Tcp));
         assert_eq!(dial[1].split, Some(Split::TlsRecords));
         assert!(dial.iter().all(|candidate| candidate.split.is_some()));
@@ -570,5 +572,6 @@ mod tests {
         assert!(quic[1].args().contains(&"--ipv6"));
         assert!(!quic[1].args().contains(&"--http2"));
         assert!(dial.last().unwrap().args().contains(&TEAM_SNI));
+        assert_eq!(candidates(&profile, Mode::Auto), [dial, quic].concat());
     }
 }
