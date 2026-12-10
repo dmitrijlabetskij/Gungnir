@@ -7,6 +7,7 @@ import android.app.PendingIntent;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.net.ConnectivityManager;
+import android.net.LinkProperties;
 import android.net.Network;
 import android.net.NetworkCapabilities;
 import android.net.NetworkRequest;
@@ -19,12 +20,14 @@ import java.io.Closeable;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.net.Inet6Address;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.EnumMap;
 import java.util.List;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
@@ -62,25 +65,45 @@ public final class WarpService extends VpnService {
     private Session session;
     private volatile Network selectedNetwork;
     private ConnectivityManager.NetworkCallback networks;
+    private Network strategyNetwork;
+    private String strategyEntry = "";
+    private final EnumMap<Strategy, Double> strategyScores = new EnumMap<>(Strategy.class);
 
     private enum Strategy {
         H2_SPLIT(true, false, "tcp", CONSUMER, "HTTP/2 · TCP split"),
+        H3(false, false, "", CONSUMER, "HTTP/3 · QUIC"),
+        H3_V6(false, true, "", CONSUMER, "HTTP/3 · QUIC IPv6"),
+        H3_SMALL(false, 443),
+        H3_SMALL_V6(true, 443),
+        H3_4443(false, 4443),
+        H3_4443_V6(true, 4443),
         H2_RECORDS(true, false, "records", CONSUMER, "HTTP/2 · TLS records"),
         H2_CLOUDFLARE_SNI(true, false, "tcp", "www.cloudflare.com", "HTTP/2 · SNI cloudflare.com"),
         H2_V6(true, true, "tcp", CONSUMER, "HTTP/2 · IPv6"),
-        H3(false, false, "", CONSUMER, "HTTP/3 · QUIC"),
-        H3_V6(false, true, "", CONSUMER, "HTTP/3 · QUIC IPv6"),
         H2_TEAM(true, false, "tcp", TEAM, "HTTP/2 · альтернативный SNI"),
-        H2(true, false, "", CONSUMER, "HTTP/2");
+        H2(true, false, "", CONSUMER, "HTTP/2"),
+        H3_8443(false, 8443),
+        H3_8443_V6(true, 8443),
+        H3_500(false, 500),
+        H3_500_V6(true, 500);
 
         final boolean http2, ipv6;
         final String split, sni, title;
+        final int port;
         Strategy(boolean http2, boolean ipv6, String split, String sni, String title) {
+            this(http2, ipv6, split, sni, title, 443);
+        }
+        Strategy(boolean ipv6, int port) {
+            this(false, ipv6, "", CONSUMER, "HTTP/3 · QUIC " + (ipv6 ? "IPv6 " : "")
+                    + (port == 443 ? "1200" : "UDP " + port), port);
+        }
+        Strategy(boolean http2, boolean ipv6, String split, String sni, String title, int port) {
             this.http2 = http2;
             this.ipv6 = ipv6;
             this.split = split;
             this.sni = sni;
             this.title = title;
+            this.port = port;
         }
     }
 
@@ -191,6 +214,23 @@ public final class WarpService extends VpnService {
         Store store = Store.open(this);
         org.json.JSONArray rules;
         File assets;
+        String entryText;
+        EntryProfile entry;
+        try {
+            entryText = store.entryUri();
+            entry = entryText.isEmpty() ? null : EntryProfile.parse(entryText);
+        } catch (IOException error) {
+            publish(error.getMessage());
+            return;
+        } catch (Exception error) {
+            publish("Проверьте профиль первичного сервера");
+            return;
+        }
+        String transport = preferences.getString("masque-transport", "auto");
+        if (entry != null && entry.tcpOnly && "h3".equals(transport)) {
+            publish("Первичный сервер поддерживает только TCP. Выберите Авто или HTTP/2");
+            return;
+        }
         try {
             profile = Config.masque(preferences.getString("masque", ""));
             engine = warpOnly ? "MASQUE" : Config.engine(vps, sessionEngine);
@@ -207,33 +247,51 @@ public final class WarpService extends VpnService {
             Session candidate = new Session(network);
             session = candidate;
             String key = "strategy-" + network.getNetworkHandle();
+            if (entry != null) {
+                key += "-entry-" + java.util.UUID.nameUUIDFromBytes(entryText.getBytes(StandardCharsets.UTF_8));
+                publish("Подключение к первичному серверу");
+                candidate.startEntry(entry);
+            }
+            if (!network.equals(strategyNetwork) || !entryText.equals(strategyEntry)) {
+                strategyNetwork = network;
+                strategyEntry = entryText;
+                strategyScores.clear();
+            }
             List<Strategy> order = new ArrayList<>(Arrays.asList(Strategy.values()));
             NetworkCapabilities caps = connectivity.getNetworkCapabilities(network);
-            if (caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) {
+            if (entry != null) {
+                order.remove(Strategy.H2);
+                order.add(0, Strategy.H2);
+                order.remove(Strategy.H3);
+                order.add(1, Strategy.H3);
+            } else if (caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) {
                 order.remove(Strategy.H2_CLOUDFLARE_SNI);
                 order.add(0, Strategy.H2_CLOUDFLARE_SNI);
             }
             String saved = preferences.getString(key, "");
-            for (Strategy strategy : Strategy.values()) {
-                if (strategy.name().equals(saved)) {
-                    order.remove(strategy);
-                    order.add(0, strategy);
-                    break;
-                }
-            }
-            String transport = preferences.getString("masque-transport", "auto");
+            order.sort((left, right) -> Double.compare(
+                    strategyScores.getOrDefault(right, right.name().equals(saved) ? 1.0 : 0.0),
+                    strategyScores.getOrDefault(left, left.name().equals(saved) ? 1.0 : 0.0)));
+            LinkProperties links = connectivity.getLinkProperties(network);
+            boolean ipv6Route = entry != null || links == null || links.getRoutes().stream().anyMatch(route ->
+                    route.isDefaultRoute() && route.getDestination().getAddress() instanceof Inet6Address);
             for (Strategy strategy : order) {
                 if (!current(attempt)) break;
+                if (!candidate.entryRunning()) throw new IOException("Первичный сервер не запустился");
                 if (("h2".equals(transport) && !strategy.http2) || ("h3".equals(transport) && strategy.http2)) continue;
+                if (entry != null && entry.tcpOnly && !strategy.http2) continue;
+                if (strategy.ipv6 && !ipv6Route) continue;
                 String endpoint = "endpoint_" + (strategy.http2 ? "h2_" : "") + (strategy.ipv6 ? "v6" : "v4");
                 if ((!strategy.http2 || strategy.ipv6) && profile.optString(endpoint).isEmpty()) continue;
                 candidate.stopChildren();
                 publish("Проверка " + strategy.title);
+                boolean ready = false;
+                boolean verified = false;
+                long started = SystemClock.elapsedRealtime();
                 try {
                     candidate.startMasque(profile, strategy);
                     long deadline = SystemClock.elapsedRealtime() + 5600;
-                    boolean ready = false;
-                    while (current(attempt) && candidate.masque.isAlive()
+                    while (current(attempt) && candidate.entryRunning() && candidate.masque.isAlive()
                             && SystemClock.elapsedRealtime() < deadline) {
                         if (Probe.check(candidate.warpPort, candidate.password, true)) {
                             ready = true;
@@ -246,10 +304,11 @@ public final class WarpService extends VpnService {
                     publish(warpOnly ? "Проверка системного VPN" : "Проверка VPS через " + engine);
                     candidate.startXray(vps,engine,rules,assets);
                     deadline = SystemClock.elapsedRealtime() + 6500;
-                    while (current(attempt) && candidate.xray.isAlive()
+                    while (current(attempt) && candidate.entryRunning() && candidate.xray.isAlive()
                             && SystemClock.elapsedRealtime() < deadline) {
                         if (Probe.check(candidate.probePort, candidate.password, false)) {
                             if (!current(attempt)) break;
+                            verified = true;
                             preferences.edit().putString(key, strategy.name()).apply();
                             access = new Access(candidate.warpPort,candidate.probePort,candidate.password,engine);
                             publish("Подключено · " + engine + " · " + strategy.title);
@@ -260,16 +319,23 @@ public final class WarpService extends VpnService {
                     }
                 } catch (IOException | RuntimeException error) {
                     // A candidate may fail during startup. The next one uses fresh local ports.
+                } finally {
+                    if (current(attempt)) {
+                        double elapsed = (SystemClock.elapsedRealtime() - started) / 1000.0;
+                        strategyScores.put(strategy, verified ? 1.0 + 1.0 / (1.0 + elapsed) : ready ? -0.5 : -1.0);
+                    }
                 }
             }
         } catch (Exception error) {
-            if (current(attempt)) publish("Ошибка запуска VPN или сетевых ядер");
+            if (current(attempt)) publish(entry == null ? "Ошибка запуска VPN или сетевых ядер"
+                    : "Не удалось запустить VPN через первичный сервер");
             closeSession();
             return;
         }
         closeSession();
         if (current(attempt)) {
-            publish(!warpWorked ? "Стратегии MASQUE не подключились" :
+            publish(!warpWorked ? (entry == null ? "Стратегии MASQUE не подключились"
+                    : "MASQUE не подключился через первичный сервер") :
                     warpOnly ? "MASQUE доступен, но системный VPN не запустился" : "MASQUE доступен, но VPS не ответил");
             long delay = Math.min(300_000, 30_000L << Math.min(failures, 4));
             reconnect(delay, failures + 1);
@@ -279,7 +345,7 @@ public final class WarpService extends VpnService {
     private void monitor(int attempt, Session active) {
         executor.schedule(() -> {
             if (!current(attempt) || session != active) return;
-            if (!active.masque.isAlive() || !active.xray.isAlive()
+            if (!active.entryRunning() || !active.masque.isAlive() || !active.xray.isAlive()
                     || (active.sing != null && !active.sing.isAlive())
                     || (active.direct != null && !active.direct.isAlive())
                     || !Probe.check(active.probePort, active.password, false)) {
@@ -320,9 +386,9 @@ public final class WarpService extends VpnService {
         final SocketBroker broker;
         final File directory;
         final String password;
-        java.lang.Process masque, xray, sing, direct;
+        java.lang.Process masque, xray, sing, direct, entryCore, entryDirect;
         final Network network;
-        int warpPort, probePort;
+        int warpPort, probePort, entryPort;
 
         Session(Network network) throws IOException {
             this.network = network;
@@ -345,18 +411,41 @@ public final class WarpService extends VpnService {
             }
         }
 
+        void startEntry(EntryProfile profile) throws IOException, org.json.JSONException {
+            int physicalPort = port();
+            entryDirect = startDirect(physicalPort);
+            entryPort = port();
+            File config = write("entry.json", profile.runtimeConfig(entryPort, physicalPort, password));
+            List<String> args = Config.SING.equals(profile.engine)
+                    ? Arrays.asList(binary("libwarp_sing.so"), "run", "-c", config.getAbsolutePath())
+                    : Arrays.asList(binary("libwarp_xray.so"), "run", "-config", config.getAbsolutePath());
+            entryCore = process(args).start();
+        }
+
+        boolean entryRunning() {
+            return entryPort == 0 || (entryCore.isAlive() && entryDirect.isAlive());
+        }
+
         void startMasque(JSONObject profile, Strategy strategy) throws IOException {
             warpPort = port();
             File file = write("masque.json", profile);
             List<String> args = new ArrayList<>(Arrays.asList(binary("libwarp_android.so"), "masque",
                     "@" + broker.address, "--config", file.getAbsolutePath(), "socks", "--bind", "127.0.0.1",
                     "--port", Integer.toString(warpPort), "--sni-address", strategy.sni,
+                    "--connect-port", Integer.toString(strategy.port),
                     "--dns", "1.1.1.1", "--username", "warp", "--password", password,
                     "--always-reconnect", "--reconnect-delay", "3s"));
             if (strategy.http2) args.add("--http2");
             if (strategy.ipv6) args.add("--ipv6");
+            if (strategy == Strategy.H3_SMALL || strategy == Strategy.H3_SMALL_V6) {
+                args.addAll(Arrays.asList("--initial-packet-size", "1200"));
+            }
             ProcessBuilder process = process(args);
             process.environment().put("WARP_TLS_SPLIT", strategy.split);
+            if (entryPort != 0) {
+                process.environment().put("GUNGNIR_ENTRY_SOCKS", "127.0.0.1:" + entryPort);
+                process.environment().put("GUNGNIR_ENTRY_PASSWORD", password);
+            }
             masque = process.start();
         }
 
@@ -371,14 +460,7 @@ public final class WarpService extends VpnService {
             for (int i=0;i<rules.length();i++) {
                 if (!"direct".equals(rules.getJSONObject(i).getString("action"))) continue;
                 directPort=port();
-                direct=process(Arrays.asList(binary("libwarp_android.so"),"direct","@"+broker.address)).start();
-                android.net.LinkProperties links=connectivity.getLinkProperties(network);
-                String dns=links!=null&&!links.getDnsServers().isEmpty()
-                        ?links.getDnsServers().get(0).getHostAddress():"1.1.1.1";
-                try (java.io.OutputStream stdin=direct.getOutputStream()) {
-                    stdin.write(new JSONObject().put("Port",directPort).put("Password",password)
-                            .put("DNS",dns).toString().getBytes(StandardCharsets.UTF_8));
-                }
+                direct=startDirect(directPort);
                 break;
             }
             File config = write("xray.json",Config.xray(link,warpPort,probePort,password,directPort,singPort,rules));
@@ -386,6 +468,22 @@ public final class WarpService extends VpnService {
                     binary("libwarp_xray.so"),config.getAbsolutePath()));
             xrayProcess.environment().put("XRAY_LOCATION_ASSET",assets.getAbsolutePath());
             xray=xrayProcess.start();
+        }
+
+        private Process startDirect(int port) throws IOException, org.json.JSONException {
+            LinkProperties links=connectivity.getLinkProperties(network);
+            String dns=links!=null&&!links.getDnsServers().isEmpty()
+                    ?links.getDnsServers().get(0).getHostAddress():"1.1.1.1";
+            byte[] request = new JSONObject().put("Port",port).put("Password",password)
+                    .put("DNS",dns).toString().getBytes(StandardCharsets.UTF_8);
+            Process child=process(Arrays.asList(binary("libwarp_android.so"),"direct","@"+broker.address)).start();
+            try (java.io.OutputStream stdin=child.getOutputStream()) {
+                stdin.write(request);
+            } catch (IOException error) {
+                terminate(child);
+                throw error;
+            }
+            return child;
         }
 
         void stopChildren() {
@@ -401,11 +499,14 @@ public final class WarpService extends VpnService {
 
         @Override public void close() {
             stopChildren();
+            terminate(entryCore);
+            terminate(entryDirect);
             broker.close();
             try { tun.close(); } catch (IOException ignored) {}
             new File(directory, "masque.json").delete();
             new File(directory, "xray.json").delete();
             new File(directory, "sing-box.json").delete();
+            new File(directory, "entry.json").delete();
         }
 
         private File write(String name, JSONObject config) throws IOException {

@@ -190,23 +190,24 @@ fn verified_strategy(
     let account = read_account(path, uid)?;
     let namespace = ProbeNamespace::new()?;
     let target = VpsTarget { exit, engine, binary };
-    let mut history = crate::sweep::History::load(uid);
+    let mut history = crate::sweep::History::load(uid, "warp");
     let mut candidates: Vec<_> = account.strategies().into_iter().enumerate().collect();
     let weight = |strategy| {
         let saved = preferred.is_some_and(|text| {
             account.config(strategy, true).trim() == text.strip_prefix(AUTO_MARKER).unwrap_or(text).trim()
         });
-        history.weight(strategy) + if saved { 0.06 } else { 0.0 }
+        history.weight(&strategy.label()) + if saved { 0.06 } else { 0.0 }
     };
     candidates.sort_by(|(_, left), (_, right)| weight(*right).total_cmp(&weight(*left)));
     let (host, port) = exit.endpoint();
     let result = select_strategy(candidates, host, port, |strategy| {
         let start = Instant::now();
         let answer = namespace.probe(&account, strategy, &target)?;
+        let label = strategy.label();
         if answer.is_some() {
-            history.health(strategy, Some(start.elapsed().as_millis() as u32));
+            history.health(&label, Some(start.elapsed().as_millis() as u32));
         }
-        history.reach(strategy, usize::from(answer.is_some()), 1);
+        history.reach(&label, usize::from(answer.is_some()), 1);
         Ok(answer)
     });
     history.save();

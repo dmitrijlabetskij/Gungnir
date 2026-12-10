@@ -192,9 +192,10 @@ pub fn register() -> Result<(), String> {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Candidate {
-    endpoint: IpAddr,
+    endpoint: SocketAddr,
     split: Option<Split>,
     sni: &'static str,
+    small_initial: bool,
 }
 
 impl Candidate {
@@ -202,6 +203,7 @@ impl Candidate {
         match self.split {
             Some(Split::Tcp) => "MASQUE HTTP/2 · TCP split",
             Some(Split::TlsRecords) => "MASQUE HTTP/2 · TLS records",
+            None if self.small_initial => "MASQUE HTTP/3 · QUIC 1200",
             None => "MASQUE HTTP/3 · QUIC",
         }
     }
@@ -214,6 +216,9 @@ impl Candidate {
         } else if self.endpoint.is_ipv6() {
             args.push("--ipv6");
         }
+        if self.small_initial {
+            args.extend(["--initial-packet-size", "1200"]);
+        }
         args
     }
 
@@ -222,6 +227,10 @@ impl Candidate {
             profile["endpoint_h2_v4"] = Value::String(Ipv4Addr::LOCALHOST.to_string());
         }
         profile
+    }
+
+    fn description(self) -> String {
+        format!("{} {} ({})", self.label(), self.endpoint, self.sni)
     }
 }
 
@@ -233,14 +242,20 @@ fn candidates(profile: &Value, mode: Mode) -> Vec<Candidate> {
         for sni in [CONSUMER_SNI, TEAM_SNI] {
             for endpoint in endpoints.into_iter().flatten() {
                 for split in [Split::Tcp, Split::TlsRecords] {
-                    result.push(Candidate { endpoint, split: Some(split), sni });
+                    result.push(Candidate { endpoint: SocketAddr::new(endpoint, 443), split: Some(split), sni, small_initial: false });
                 }
             }
         }
     }
     if mode != Mode::Http2 {
-        result.extend([ip("endpoint_v4"), ip("endpoint_v6")].into_iter().flatten()
-            .map(|endpoint| Candidate { endpoint, split: None, sni: CONSUMER_SNI }));
+        let endpoints = [ip("endpoint_v4"), ip("endpoint_v6")];
+        let quic = |port, small_initial| endpoints.into_iter().flatten().map(move |ip| Candidate {
+            endpoint: SocketAddr::new(ip, port), split: None, sni: CONSUMER_SNI, small_initial,
+        });
+        let early_position = usize::from(mode == Mode::Auto);
+        result.splice(early_position..early_position,
+            quic(443, false).chain(quic(443, true)).chain(quic(4443, false)));
+        result.extend(quic(8443, false).chain(quic(500, false)));
     }
     result
 }
@@ -248,24 +263,49 @@ fn candidates(profile: &Value, mode: Mode) -> Vec<Candidate> {
 pub fn start(
     profile: &Path, uid: u32, binary: &Path, relay: &Path, mode: Mode, log: &Path,
     cancel: &AtomicBool, mut verify_vps: impl FnMut(IpAddr, String) -> Result<(), String>,
-) -> Result<&'static str, String> {
+) -> Result<String, String> {
     let profile = load_profile(&read_private_file_as(profile, uid)?)?;
-    let candidates = candidates(&profile, mode);
+    let mut candidates = candidates(&profile, mode);
     if candidates.is_empty() {
         return Err("в профиле MASQUE нет адресов для выбранного транспорта".into());
     }
+    let mut ipv6_routes = std::collections::BTreeMap::new();
+    candidates.retain(|candidate| !candidate.endpoint.is_ipv6() || *ipv6_routes.entry(candidate.endpoint.ip())
+        .or_insert_with(|| ip(&["-6", "route", "get", &candidate.endpoint.ip().to_string()])
+            .is_ok_and(|output| output.status.success())));
+    if candidates.is_empty() {
+        return Err("в выбранном режиме MASQUE доступен только IPv6, но маршрута до Cloudflare нет".into());
+    }
+    let mut history = crate::sweep::History::load(uid, "masque");
+    let mut ranked: Vec<_> = candidates.into_iter().map(|candidate| {
+        (history.weight(&candidate.description()), candidate)
+    }).collect();
+    ranked.sort_by(|(left, _), (right, _)| right.total_cmp(left));
     let mut errors = Vec::new();
-    for candidate in candidates {
+    for (_, candidate) in ranked {
         if cancel.load(Ordering::Relaxed) {
             return Err("запуск MASQUE отменён".into());
         }
-        let result = connect_candidate(&profile, binary, relay, candidate, log, cancel, &mut verify_vps);
+        let started = Instant::now();
+        let mut warp_latency = None;
+        let result = connect_candidate(&profile, binary, relay, candidate, log, cancel, &mut |endpoint, state| {
+            warp_latency = Some(started.elapsed().as_millis() as u32);
+            verify_vps(endpoint, state)
+        });
+        let description = candidate.description();
+        if !cancel.load(Ordering::Relaxed) {
+            history.health(&description, warp_latency);
+            if warp_latency.is_some() {
+                history.reach(&description, usize::from(result.is_ok()), 1);
+            }
+            history.save();
+        }
         match result {
-            Ok(()) => return Ok(candidate.label()),
+            Ok(()) => return Ok(description),
             Err(error) => {
                 crate::cleanup_masque_attempt(Path::new(RUN_DIR))
                     .map_err(|cleanup| format!("{error}. Очистка попытки MASQUE: {cleanup}"))?;
-                let detail = format!("{} {} ({}): {error}", candidate.label(), candidate.endpoint, candidate.sni);
+                let detail = format!("{description}: {error}");
                 if let Ok(mut log) = crate::open_append(log) {
                     let _ = writeln!(log, "{detail}");
                 }
@@ -296,10 +336,11 @@ fn connect_candidate(
     let run_dir = Path::new(RUN_DIR);
     let mut state = String::from("transport=masque\n");
     if let Some(split) = candidate.split {
-        let endpoint = SocketAddr::new(candidate.endpoint, 443);
-        let (mut child, port) = relay::spawn(relay_binary, endpoint, candidate.sni, split, log)?;
+        let (mut child, port) = relay::spawn(relay_binary, candidate.endpoint, candidate.sni, split, log)?;
         crate::record_process(run_dir, &mut state, "relay", &mut child)?;
         command.arg("--connect-port").arg(port.to_string());
+    } else {
+        command.arg("--connect-port").arg(candidate.endpoint.port().to_string());
     }
     if !ipv6 {
         command.arg("--no-tunnel-ipv6");
@@ -325,7 +366,7 @@ fn connect_candidate(
                 routes = true;
             }
             if routes && connected() && health()? {
-                verify_vps(candidate.endpoint, state)?;
+                verify_vps(candidate.endpoint.ip(), state)?;
                 return Ok(());
             }
             thread::sleep(Duration::from_millis(120));
@@ -564,14 +605,23 @@ mod tests {
         assert_eq!(dial[1].split, Some(Split::TlsRecords));
         assert!(dial.iter().all(|candidate| candidate.split.is_some()));
         assert_eq!(dial[0].config(profile.clone())["endpoint_h2_v4"], "127.0.0.1");
-        assert_eq!(dial[0].endpoint, IpAddr::V4(H2_DEFAULT));
+        assert_eq!(dial[0].endpoint, SocketAddr::new(H2_DEFAULT.into(), 443));
         assert!(dial[0].args().contains(&"--http2"));
         assert!(!dial[0].args().contains(&"--insecure"));
         let quic = candidates(&profile, Mode::Http3);
-        assert_eq!(quic[1].endpoint, "2606:4700:100::1".parse::<std::net::Ipv6Addr>().unwrap());
+        assert_eq!(quic[1].endpoint, "[2606:4700:100::1]:443".parse().unwrap());
         assert!(quic[1].args().contains(&"--ipv6"));
         assert!(!quic[1].args().contains(&"--http2"));
         assert!(dial.last().unwrap().args().contains(&TEAM_SNI));
-        assert_eq!(candidates(&profile, Mode::Auto), [dial, quic].concat());
+        assert_eq!(quic.iter().map(|candidate| candidate.endpoint.port()).collect::<Vec<_>>(),
+            [443, 443, 443, 443, 4443, 4443, 8443, 8443, 500, 500]);
+        assert!(quic[2].args().ends_with(&["--initial-packet-size", "1200"]));
+        assert!(!quic[0].args().contains(&"--initial-packet-size"));
+        assert!(quic.iter().all(|candidate| candidate.split.is_none()));
+        let auto = candidates(&profile, Mode::Auto);
+        assert_eq!(auto[0], dial[0]);
+        assert_eq!(auto[1..7], quic[..6]);
+        assert_eq!(auto[7..7 + dial.len() - 1], dial[1..]);
+        assert_eq!(auto[7 + dial.len() - 1..], quic[6..]);
     }
 }

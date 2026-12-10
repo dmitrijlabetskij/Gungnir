@@ -80,7 +80,7 @@ final class Config {
         }
     }
 
-    private static int port(Uri uri) throws JSONException {
+    static int port(Uri uri) throws JSONException {
         int port = uri.getPort() == -1 ? 443 : uri.getPort();
         if (uri.getHost() == null || uri.getHost().isEmpty() || port < 1 || port > 65535)
             throw new JSONException("Некорректный адрес VPS");
@@ -218,11 +218,11 @@ final class Config {
                 .put("inbounds",inbounds).put("outbounds",outbounds);
     }
 
-    static JSONObject sing(String link,int warpPort,int listenPort,String password) throws JSONException {
+    static JSONObject singOutbound(String link) throws JSONException {
         Uri uri=Uri.parse(link);
         boolean hy="hysteria2".equalsIgnoreCase(uri.getScheme()) || "hy2".equalsIgnoreCase(uri.getScheme());
         JSONObject vps=new JSONObject().put("type",hy?"hysteria2":"vless").put("tag","vps")
-                .put("server",host(uri)).put("server_port",port(uri)).put("detour","masque");
+                .put("server",host(uri)).put("server_port",port(uri));
         String security=parameter(uri,"security","none");
         JSONObject tls=new JSONObject().put("enabled",true).put("server_name",parameter(uri,"sni",host(uri)));
         if (hy) {
@@ -246,25 +246,33 @@ final class Config {
                         .put("public_key",parameter(uri,"pbk","")).put("short_id",parameter(uri,"sid","")));
                 vps.put("tls",tls);
             } else if (!"none".equals(security)) throw new JSONException("Неподдерживаемый TLS");
-            String kind=parameter(uri,"type","tcp");
-            JSONObject t=new JSONObject().put("type",kind);
-            switch (kind) {
-                case "tcp": case "raw": t=null; break;
-                case "ws": case "httpupgrade":
-                    t.put("path",parameter(uri,"path","/"));
-                    String host=parameter(uri,"host","");
-                    if (!host.isEmpty()) {
-                        if ("ws".equals(kind)) t.put("headers",new JSONObject().put("Host",host));
-                        else t.put("host",host);
-                    }
-                    break;
-                case "grpc": t.put("service_name",parameter(uri,"serviceName","")); break;
-                case "http": t.put("path",parameter(uri,"path","/")).put("host",new JSONArray()
-                        .put(parameter(uri,"host",host(uri)))); break;
-                default: throw new JSONException("sing-box не поддерживает выбранный транспорт");
-            }
-            if (t!=null) vps.put("transport",t);
+            vps.put("transport", singTransport(uri));
         }
+        return vps;
+    }
+
+    static JSONObject singTransport(Uri uri) throws JSONException {
+        String kind=parameter(uri,"type","tcp");
+        JSONObject transport=new JSONObject().put("type",kind);
+        switch (kind) {
+            case "tcp": case "raw": return null;
+            case "ws": case "httpupgrade":
+                transport.put("path",parameter(uri,"path","/"));
+                String host=parameter(uri,"host","");
+                if (!host.isEmpty()) {
+                    if ("ws".equals(kind)) transport.put("headers",new JSONObject().put("Host",host));
+                    else transport.put("host",host);
+                }
+                return transport;
+            case "grpc": return transport.put("service_name",parameter(uri,"serviceName",""));
+            case "http": return transport.put("path",parameter(uri,"path","/")).put("host",new JSONArray()
+                    .put(parameter(uri,"host",host(uri))));
+            default: throw new JSONException("sing-box не поддерживает выбранный транспорт");
+        }
+    }
+
+    static JSONObject sing(String link,int warpPort,int listenPort,String password) throws JSONException {
+        JSONObject vps=singOutbound(link).put("detour","masque");
         JSONObject inbound=new JSONObject().put("type","socks").put("listen","127.0.0.1").put("listen_port",listenPort)
                 .put("users",array(new JSONObject().put("username","warp").put("password",password)));
         JSONObject masque=new JSONObject().put("type","socks").put("tag","masque").put("server","127.0.0.1")
@@ -273,7 +281,7 @@ final class Config {
                 .put("outbounds",array(vps,masque)).put("route",new JSONObject().put("final","vps"));
     }
 
-    private static String parameter(Uri uri, String name, String fallback) {
+    static String parameter(Uri uri, String name, String fallback) {
         String value = uri.getQueryParameter(name);
         return value == null || value.isEmpty() ? fallback : value;
     }

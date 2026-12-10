@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/binary"
 	"encoding/json"
@@ -12,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptrace"
+	"net/netip"
 	"net/url"
 	"os"
 	"sort"
@@ -152,25 +154,32 @@ func httpFailure(err error, fallback string) error {
 }
 
 func configureRegistrationDNS(addresses string) {
+	const registrationHost = "api.devices.cloudflare.com"
 	var candidates []string
-	for _, address := range strings.Split(addresses, ",") {
-		if net.ParseIP(address) != nil {
+	seen := make(map[string]bool)
+	for _, address := range append(strings.Split(addresses, ","),
+		"162.159.137.105", "2606:4700:7::a29f:8969", "162.159.138.105", "2606:4700:7::a29f:8a69") {
+		if ip := net.ParseIP(address); ip != nil && !seen[ip.String()] {
 			candidates = append(candidates, address)
+			seen[ip.String()] = true
 		}
-	}
-	if len(candidates) == 0 {
-		return
 	}
 	dialer := &net.Dialer{Timeout: 4 * time.Second}
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = nil
-	transport.DialContext = func(ctx context.Context, network, address string) (net.Conn, error) {
+	transport.DialTLSContext = func(ctx context.Context, network, address string) (net.Conn, error) {
 		host, port, err := net.SplitHostPort(address)
-		if err != nil || host != "api.cloudflareclient.com" {
-			return dialer.DialContext(ctx, network, address)
+		if err != nil {
+			return nil, err
+		}
+		tlsDialer := &tls.Dialer{NetDialer: dialer, Config: &tls.Config{ServerName: host}}
+		if host != registrationHost {
+			return tlsDialer.DialContext(ctx, network, address)
 		}
 		for _, candidate := range candidates {
-			conn, err := dialer.DialContext(ctx, network, net.JoinHostPort(candidate, port))
+			attempt, cancel := context.WithTimeout(ctx, 4*time.Second)
+			conn, err := tlsDialer.DialContext(attempt, network, net.JoinHostPort(candidate, port))
+			cancel()
 			if err == nil {
 				return conn, nil
 			}
@@ -193,7 +202,7 @@ func directCommand(path string) error {
 	if err := json.NewDecoder(io.LimitReader(os.Stdin, 4096)).Decode(&request); err != nil {
 		return err
 	}
-	if request.Port <= 0 || request.Port > 65535 || request.Password == "" || net.ParseIP(request.DNS) == nil {
+	if _, err := netip.ParseAddr(request.DNS); err != nil || request.Port <= 0 || request.Port > 65535 || request.Password == "" {
 		return errors.New("invalid direct proxy settings")
 	}
 	physical := &net.Dialer{Control: protectedControl(path), Timeout: 5 * time.Second}

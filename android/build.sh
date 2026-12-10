@@ -83,7 +83,7 @@ if [[ ! -f "$key" ]]; then
     "$keytool" -genkeypair -keystore "$key" -storepass android -keypass android -alias androiddebugkey \
         -dname 'CN=Gungnir Debug,O=Gungnir,C=US' -keyalg RSA -keysize 2048 -validity 3650
 fi
-apk="$out/Gungnir-Android-0.1.0-alpha4-arm64-v8a.apk"
+apk="$out/Gungnir-Android-0.1.0-alpha8-arm64-v8a.apk"
 "$tool_dir/apksigner" sign --ks "$key" --ks-key-alias androiddebugkey --ks-pass pass:android \
     --key-pass pass:android --out "$apk" "$work/aligned.apk"
 "$tool_dir/apksigner" verify --verbose "$apk"

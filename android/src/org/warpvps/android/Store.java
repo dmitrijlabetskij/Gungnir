@@ -18,6 +18,7 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -32,6 +33,7 @@ final class Store {
     private static final String RELEASE_MIRROR = "https://cdn.jsdelivr.net/gh/Loyalsoldier/v2ray-rules-dat@release/";
     private static final Object RULE_LOCK = new Object();
     static final String DEFAULT_PING = "https://connectivitycheck.gstatic.com/generate_204";
+    static final String ENTRY_SELECTION = "warp-entry-selection";
     final SharedPreferences preferences;
     private final File directory;
     private final AssetManager packaged;
@@ -55,7 +57,10 @@ final class Store {
 
     static final class Node {
         final String uri, title, server;
-        Node(String uri, String title, String server) { this.uri=uri; this.title=title; this.server=server; }
+        final boolean vps;
+        Node(String uri, String title, String server, boolean vps) {
+            this.uri=uri; this.title=title; this.server=server; this.vps=vps;
+        }
     }
 
     synchronized List<Feed> feeds() throws Exception {
@@ -102,17 +107,64 @@ final class Store {
     private File cache(Feed f) { return new File(directory,"feed-"+f.id+".json"); }
 
     synchronized List<Node> cached(Feed f) throws Exception {
+        JSONArray links = cachedLinks(f);
+        List<Node> nodes = new ArrayList<>(links.length());
+        for (int i=0;i<links.length();i++) nodes.add(parseSubscriptionNode(links.getString(i)));
+        return nodes;
+    }
+
+    private JSONArray cachedLinks(Feed f) throws Exception {
         File file=cache(f);
         try (FileInputStream input=new AtomicFile(file).openRead()) {
             JSONObject saved=new JSONObject(new String(read(input,FEED_LIMIT+65536),StandardCharsets.UTF_8));
-            if (!f.url.equals(saved.getString("url"))) return new ArrayList<>();
-            JSONArray links=saved.getJSONArray("nodes");
-            List<Node> nodes=new ArrayList<>(links.length());
-            for(int i=0;i<links.length();i++) nodes.add(parseNode(links.getString(i)));
-            return nodes;
+            return f.url.equals(saved.getString("url")) ? saved.getJSONArray("nodes") : new JSONArray();
         } catch (FileNotFoundException empty) {
-            return new ArrayList<>();
+            return new JSONArray();
         }
+    }
+
+    synchronized void selectEntry(Feed feed, Node node) throws Exception {
+        MessageDigest digest = MessageDigest.getInstance("SHA-256");
+        JSONObject selection = new JSONObject().put("feed", feed.id)
+                .put("node", entryKey(node.uri, digest)).put("title", node.title);
+        resolveEntry(selection);
+        if (!preferences.edit().putString(ENTRY_SELECTION, selection.toString())
+                .remove(EntryProfile.PREFERENCE).commit()) throw new IOException("Не удалось сохранить выбор сервера");
+    }
+
+    synchronized String entryUri() throws Exception {
+        String selection = preferences.getString(ENTRY_SELECTION, "");
+        if (!selection.isEmpty()) return resolveEntry(new JSONObject(selection));
+        if (!preferences.getString(EntryProfile.PREFERENCE, "").isEmpty()) {
+            throw new IOException("Выберите первичный сервер из подписки или отключите его в настройках");
+        }
+        return "";
+    }
+
+    private String resolveEntry(JSONObject selection) throws Exception {
+        String feedId = selection.getString("feed");
+        String key = selection.getString("node");
+        MessageDigest digest = MessageDigest.getInstance("SHA-256");
+        for (Feed feed : feeds()) {
+            if (!feedId.equals(feed.id)) continue;
+            JSONArray links = cachedLinks(feed);
+            for (int i=0;i<links.length();i++) {
+                String link = links.getString(i);
+                if (key.equals(entryKey(link, digest))) return link;
+            }
+            break;
+        }
+        throw new IOException("Первичного сервера больше нет в подписке. Выберите другой или отключите его");
+    }
+
+    private static String entryKey(String link, MessageDigest digest) {
+        return Base64.encodeToString(digest.digest(withoutFragment(link).getBytes(StandardCharsets.UTF_8)),
+                Base64.NO_PADDING | Base64.NO_WRAP | Base64.URL_SAFE);
+    }
+
+    private static String withoutFragment(String link) {
+        int marker = link.indexOf('#');
+        return marker < 0 ? link : link.substring(0, marker);
     }
 
     List<Node> update(Feed f, NativeTools tools, WarpService.Access access, boolean viaWarp) throws Exception {
@@ -146,9 +198,8 @@ final class Store {
             String uri=row.trim();
             if(uri.isEmpty() || uri.startsWith("#")) continue;
             try {
-                Node node=parseNode(uri);
-                int marker=uri.indexOf('#');
-                if(seen.add(marker<0?uri:uri.substring(0,marker))) nodes.add(node);
+                Node node=parseSubscriptionNode(uri);
+                if(seen.add(withoutFragment(uri))) nodes.add(node);
             } catch (Exception ignored) {}
             if(nodes.size()>10000) throw new IOException("Подписка содержит больше 10 000 серверов");
         }
@@ -157,15 +208,36 @@ final class Store {
     }
 
     static Node parseNode(String link) throws Exception {
-        if (link.length()>16384 || link.matches("(?s).*[\\p{Cntrl}].*")) throw new IOException("Некорректная ссылка VPS");
+        checkNodeLink(link);
         Config.validate(link,Config.AUTO);
         Uri uri=Uri.parse(link);
         String host=Config.host(uri);
         String server=(host.contains(":")?"["+host+"]":host)+":"+(uri.getPort()<0?443:uri.getPort());
-        String label=uri.getFragment();
+        return node(link, uri.getFragment(), server, true);
+    }
+
+    private static Node parseSubscriptionNode(String link) throws Exception {
+        Uri uri = Uri.parse(link);
+        String scheme = uri.getScheme();
+        if (scheme == null || !link.startsWith(scheme + "://")) throw new IOException("Некорректная ссылка сервера");
+        if ("vless".equalsIgnoreCase(scheme) || "hy2".equalsIgnoreCase(scheme) || "hysteria2".equalsIgnoreCase(scheme)) {
+            return parseNode(link);
+        }
+        checkNodeLink(link);
+        EntryProfile profile = EntryProfile.parse(link);
+        return node(link, profile.displayName(uri), profile.serverAddress(), false);
+    }
+
+    private static void checkNodeLink(String link) throws IOException {
+        if (!link.contains("://") || link.length()>16384 || link.matches("(?s).*[\\p{Cntrl}].*")) {
+            throw new IOException("Некорректная ссылка сервера");
+        }
+    }
+
+    private static Node node(String link, String label, String server, boolean vps) {
         if(label!=null) label=label.replaceAll("[\\p{Cntrl}\\p{Cf}]","").trim();
         if(label!=null && label.length()>120) label=label.substring(0,120);
-        return new Node(link,label==null||label.isEmpty()?server:label,server);
+        return new Node(link,label==null||label.isEmpty()?server:label,server,vps);
     }
 
     JSONArray rules() throws Exception { return new JSONArray(preferences.getString("rules","[]")); }

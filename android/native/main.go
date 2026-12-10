@@ -42,6 +42,13 @@ func run() error {
 		return cmd.Execute()
 	case "masque":
 		api.SocketControl = protectedControl(path)
+		if address := os.Getenv("GUNGNIR_ENTRY_SOCKS"); address != "" {
+			entry, err := newEntrySOCKS(address, os.Getenv("GUNGNIR_ENTRY_PASSWORD"))
+			if err != nil {
+				return err
+			}
+			api.DialProxyTCP, api.DialProxyUDP = entry.dialTCP, entry.dialUDP
+		}
 		switch split := os.Getenv("WARP_TLS_SPLIT"); split {
 		case "tcp", "records":
 			api.WrapHTTP2Socket = func(conn net.Conn, sni string) net.Conn {

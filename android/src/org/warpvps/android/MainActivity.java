@@ -245,7 +245,7 @@ public final class MainActivity extends Activity {
 
     private void openFeed(Store.Feed feed) {
         if(monitoring(feed)) { monitoredPage.open(); return; }
-        perform("Открытие сохранённой копии…",()->store.cached(feed),nodes->new FeedPage(feed,nodes).open());
+        perform("Открытие сохранённой копии…",()->store.cached(feed),nodes->new FeedPage(feed,nodes,false).open());
     }
 
     private boolean monitoring(Store.Feed feed) {
@@ -254,6 +254,7 @@ public final class MainActivity extends Activity {
 
     private final class FeedPage {
         final Store.Feed feed;
+        final boolean choosingEntry;
         final List<Store.Node> nodes=new ArrayList<>();
         final List<Integer> order=new ArrayList<>();
         long[] latency;
@@ -265,11 +266,16 @@ public final class MainActivity extends Activity {
         Rows adapter;
         String filter="";
         boolean scrolling;
+        boolean hasCachedNodes;
 
-        FeedPage(Store.Feed feed,List<Store.Node> cached) { this.feed=feed; setNodes(cached); }
+        FeedPage(Store.Feed feed,List<Store.Node> cached,boolean choosingEntry) {
+            this.feed=feed; this.choosingEntry=choosingEntry; setNodes(cached);
+        }
 
         void setNodes(List<Store.Node> values) {
-            nodes.clear(); nodes.addAll(values);
+            nodes.clear();
+            hasCachedNodes=!values.isEmpty();
+            for (Store.Node node : values) if (choosingEntry || node.vps) nodes.add(node);
             latency=new long[nodes.size()];
             checked=new boolean[nodes.size()];
             filter();
@@ -277,13 +283,15 @@ public final class MainActivity extends Activity {
 
         void open() {
             feedPage=this;
-            frame(feed.name,false);
+            frame(choosingEntry ? "Выбрать первичный сервер" : feed.name,false);
             stats=text("",13,MUTED);
             add(content,stats,0);
             LinearLayout actions=new LinearLayout(MainActivity.this);
             add(actions,button("Обновить",true,this::update),0);
-            sweepButton=button("Проверить все",false,this::toggleSweep);
-            add(actions,sweepButton,0);
+            if (!choosingEntry) {
+                sweepButton=button("Проверить все",false,this::toggleSweep);
+                add(actions,sweepButton,0);
+            }
             // Equal-width actions keep the controls usable on smaller screens.
             for(int i=0;i<actions.getChildCount();i++)
                 actions.getChildAt(i).setLayoutParams(new LinearLayout.LayoutParams(0,-2,1));
@@ -339,7 +347,12 @@ public final class MainActivity extends Activity {
         void refreshStats() {
             int good=0,tested=0;
             for(int i=0;i<checked.length;i++) if(checked[i]) { tested++; if(latency[i]>=0) good++; }
-            stats.setText(nodes.isEmpty()?"Сохранённой копии пока нет":"Серверов "+nodes.size()+"  ·  Проверено "+tested+"  ·  Доступно "+good);
+            if (choosingEntry) {
+                stats.setText(nodes.isEmpty() ? "Сохранённых серверов нет. Обновите подписку" : feed.name);
+            } else {
+                stats.setText(nodes.isEmpty() ? (hasCachedNodes ? "В подписке нет серверов для VPS" : "Сохранённой копии пока нет")
+                        : "Серверов "+nodes.size()+"  ·  Проверено "+tested+"  ·  Доступно "+good);
+            }
             if(sweepButton!=null) {
                 sweepButton.setText(sweep==null?"Проверить все":"Остановить");
                 sweepButton.setEnabled(!nodes.isEmpty());
@@ -347,6 +360,11 @@ public final class MainActivity extends Activity {
         }
 
         void select(Store.Node node) {
+            if (choosingEntry) {
+                new AlertDialog.Builder(MainActivity.this).setTitle(node.title).setMessage(node.server)
+                        .setNegativeButton("Отмена",null).setPositiveButton("Выбрать первичным",(d,w)->saveEntry(feed,node)).show();
+                return;
+            }
             new AlertDialog.Builder(MainActivity.this).setTitle(node.title).setMessage(node.server)
                     .setNegativeButton("Отмена",null).setPositiveButton("Выбрать VPS",(d,w)->{
                         prefs.edit().putString("vps",node.uri).apply();
@@ -633,6 +651,13 @@ public final class MainActivity extends Activity {
                         settings();
                     });
                 })),3);
+        String entryLabel = "выключен";
+        String entry = prefs.getString(Store.ENTRY_SELECTION, "");
+        if (!entry.isEmpty() || !prefs.getString(EntryProfile.PREFERENCE, "").isEmpty()) {
+            try { entryLabel = new JSONObject(entry).getString("title"); }
+            catch (org.json.JSONException error) { entryLabel = "выберите из подписки"; }
+        }
+        add(profile,button("Первичный сервер · " + entryLabel,false,this::entrySettings),3);
 
         LinearLayout network=card(content);
         label(network,"Подписки и диагностика");
@@ -682,6 +707,41 @@ public final class MainActivity extends Activity {
                 .addCategory(Intent.CATEGORY_OPENABLE),PROFILE_FILE);
     }
 
+    private void entrySettings() {
+        List<Store.Feed> feeds;
+        try { feeds = store.feeds(); }
+        catch (Exception error) { toast("Не удалось прочитать подписки"); return; }
+        AlertDialog.Builder dialog = new AlertDialog.Builder(this).setTitle("Первичный сервер из подписки")
+                .setNegativeButton("Отмена",null);
+        if (feeds.isEmpty()) {
+            dialog.setMessage("Подписки ещё не добавлены").setPositiveButton("Подписки", (d,i) -> show(1));
+        } else {
+            String[] names = feeds.stream().map(feed -> feed.name).toArray(String[]::new);
+            dialog.setItems(names, (d,i) -> {
+                Store.Feed feed=feeds.get(i);
+                perform("Открытие сохранённой копии…",()->store.cached(feed),nodes->new FeedPage(feed,nodes,true).open());
+            });
+        }
+        if (prefs.contains(Store.ENTRY_SELECTION) || prefs.contains(EntryProfile.PREFERENCE)) {
+            dialog.setNeutralButton("Отключить", (d,i) -> {
+                prefs.edit().remove(Store.ENTRY_SELECTION).remove(EntryProfile.PREFERENCE).apply();
+                show(3);
+            });
+        }
+        dialog.show();
+    }
+
+    private void saveEntry(Store.Feed feed, Store.Node node) {
+        perform("Проверка профиля…", () -> {
+            tools.checkEntry(EntryProfile.parse(node.uri));
+            store.selectEntry(feed,node);
+            return true;
+        }, saved -> {
+            show(3);
+            if(WarpService.requested) toast("Первичный сервер выбран. Переподключитесь для применения");
+        });
+    }
+
     private void connect(boolean onlyWarp) {
         try { Config.masque(prefs.getString("masque","")); }
         catch(Exception error) { toast("Сначала импортируйте профиль MASQUE"); show(3); return; }
@@ -726,7 +786,7 @@ public final class MainActivity extends Activity {
         super.onDestroy();
     }
     @Override public void onBackPressed() {
-        if(feedPage!=null) show(1); else if(page!=0) show(0); else super.onBackPressed();
+        if(feedPage!=null) show(feedPage.choosingEntry?3:1); else if(page!=0) show(0); else super.onBackPressed();
     }
 
     private <T> void perform(String message,Callable<T> action,Consumer<T> success) {

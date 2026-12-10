@@ -114,12 +114,31 @@ final class NativeTools {
         return matches;
     }
 
+    void checkEntry(EntryProfile entry) throws Exception {
+        File config = File.createTempFile("entry-check-", ".json", context.getCacheDir());
+        try {
+            Store.write(config, entry.runtimeConfig(29180, 29181, "check-profile").toString().getBytes(StandardCharsets.UTF_8));
+            Process child = Config.SING.equals(entry.engine)
+                    ? process(binary("libwarp_sing.so"), "check", "-c", config.getAbsolutePath())
+                    : process(binary("libwarp_xray.so"), "run", "-test", "-config", config.getAbsolutePath());
+            try {
+                if (!child.waitFor(10, TimeUnit.SECONDS) || child.exitValue() != 0) {
+                    throw new IOException("Сетевое ядро отклонило профиль первичного сервера");
+                }
+            } finally { stop(child); }
+        } finally { config.delete(); }
+    }
+
     String register() throws Exception {
         File file=File.createTempFile("masque-register-",".json",context.getCacheDir());
         file.delete();
         try {
             List<String> addresses=new ArrayList<>();
-            for(InetAddress ip:InetAddress.getAllByName("api.cloudflareclient.com")) addresses.add(ip.getHostAddress());
+            try {
+                for(InetAddress ip:InetAddress.getAllByName("api.devices.cloudflare.com")) addresses.add(ip.getHostAddress());
+            } catch(java.net.UnknownHostException ignored) {
+                // The native registration client also has Cloudflare's published API addresses.
+            }
             ProcessBuilder builder=new ProcessBuilder(binary("libwarp_android.so"),"register","-","--config",file.getAbsolutePath(),
                     "register","--accept-tos","--model","Android","--name",context.getApplicationInfo().loadLabel(context.getPackageManager())+" Android");
             builder.environment().put("WARP_REGISTRATION_IPS",String.join(",",addresses));

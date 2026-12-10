@@ -2,7 +2,7 @@ use crate::{
     Engine, ExitConfig, RUN_DIR, effective_uid, find_engine, find_system_tool, masque,
     parse_exit_uri, proxy, read_private_file_as, render_sing_box_config, render_xray,
     replace_host, require_root, secure_write,
-    warp::{self, ProbeCore, Strategy},
+    warp::{self, ProbeCore},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -49,7 +49,7 @@ pub(crate) struct History {
 }
 
 impl History {
-    pub(crate) fn load(uid: u32) -> Self {
+    pub(crate) fn load(uid: u32, prefix: &str) -> Self {
         // Use the physical gateway/interface to keep observations for different networks apart.
         let mut routes = Vec::new();
         if let Some(ip) = find_system_tool("ip") {
@@ -66,21 +66,21 @@ impl History {
         routes.sort_unstable();
         let mut hash = DefaultHasher::new();
         routes.hash(&mut hash);
-        let path = Path::new(RUN_DIR).join(format!("warp-quality-{uid}-{:x}.json", hash.finish()));
+        let path = Path::new(RUN_DIR).join(format!("{prefix}-quality-{uid}-{:x}.json", hash.finish()));
         let values = read_private_file_as(&path, effective_uid()).ok()
             .and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
         Self { path, values }
     }
 
-    pub(crate) fn weight(&self, strategy: Strategy) -> f64 {
-        let Some(score) = self.values.get(&strategy.label()) else { return 0.55; };
+    pub(crate) fn weight(&self, strategy: &str) -> f64 {
+        let Some(score) = self.values.get(strategy) else { return 0.55; };
         let confidence = (f64::from(score.observations) / 5.0).min(1.0);
         let quality = score.health * 0.45 + score.reach * 0.45 + 0.10 / (1.0 + score.latency / 150.0);
         quality * confidence + 0.55 * (1.0 - confidence)
     }
 
-    pub(crate) fn health(&mut self, strategy: Strategy, latency: Option<u32>) {
-        let score = self.values.entry(strategy.label()).or_insert(Score {
+    pub(crate) fn health(&mut self, strategy: &str, latency: Option<u32>) {
+        let score = self.values.entry(strategy.to_owned()).or_insert(Score {
             health: 0.5, reach: 0.5, latency: 300.0, observations: 0,
         });
         score.health = 0.55 * score.health + 0.45 * f64::from(latency.is_some());
@@ -90,9 +90,9 @@ impl History {
         score.observations = score.observations.saturating_add(1);
     }
 
-    pub(crate) fn reach(&mut self, strategy: Strategy, successes: usize, total: usize) {
+    pub(crate) fn reach(&mut self, strategy: &str, successes: usize, total: usize) {
         if total == 0 { return; }
-        let score = self.values.entry(strategy.label()).or_insert(Score {
+        let score = self.values.entry(strategy.to_owned()).or_insert(Score {
             health: 0.5, reach: 0.5, latency: 300.0, observations: 0,
         });
         score.reach = 0.65 * score.reach + 0.35 * successes as f64 / total as f64;
