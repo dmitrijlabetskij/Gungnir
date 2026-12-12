@@ -87,6 +87,7 @@ public final class MainActivity extends Activity {
         store=Store.open(this);
         prefs=store.preferences;
         tools=new NativeTools(this);
+        worker.execute(()->WarpRoutes.refresh(getApplicationContext(),tools));
         show(0);
     }
 
@@ -635,9 +636,9 @@ public final class MainActivity extends Activity {
         label(core,"Ядро VPS");
         add(core,button(labelCore(prefs.getString("engine",Config.AUTO)),false,()->setting("Ядро VPS","engine",
                 new String[]{Config.AUTO,Config.XRAY,Config.SING},new String[]{"Авто","Xray","sing-box"})),4);
-        label(core,"Транспорт MASQUE");
-        add(core,button(transportLabel(),false,()->setting("Транспорт MASQUE","masque-transport",
-                new String[]{"auto","h2","h3"},new String[]{"Авто","HTTP/2","HTTP/3"})),4);
+        label(core,"Транспорт WARP");
+        add(core,button(transportLabel(),false,()->setting("Транспорт WARP","masque-transport",
+                new String[]{"auto","awg","h2","h3"},new String[]{"Авто","AmneziaWG","MASQUE HTTP/2","MASQUE HTTP/3"})),4);
 
         LinearLayout profile=card(content);
         label(profile,"Профиль MASQUE");
@@ -651,6 +652,19 @@ public final class MainActivity extends Activity {
                         settings();
                     });
                 })),3);
+        if (prefs.getString(WarpRoutes.ACCOUNT, "").isEmpty()) {
+            add(profile,text("Без профиля AmneziaWG режим «Авто» проверяет только MASQUE.",14,MUTED),4);
+            add(profile,button("Регистрация AmneziaWG",false,()->confirm("Создать устройство AmneziaWG?",
+                    "Cloudflare создаст отдельный профиль WARP. Продолжая, вы принимаете условия Cloudflare WARP.",()->{
+                        if(WarpService.requested) { toast("Сначала отключите VPN"); return; }
+                        perform("Регистрация AmneziaWG…",tools::registerAwg,data->{
+                            prefs.edit().putString(WarpRoutes.ACCOUNT,data).apply();
+                            settings();
+                        });
+                    })),3);
+        } else {
+            add(profile,text("Профиль AmneziaWG сохранён",14,MUTED),4);
+        }
         String entryLabel = "выключен";
         String entry = prefs.getString(Store.ENTRY_SELECTION, "");
         if (!entry.isEmpty() || !prefs.getString(EntryProfile.PREFERENCE, "").isEmpty()) {
@@ -687,7 +701,12 @@ public final class MainActivity extends Activity {
 
     private String transportLabel() {
         String value=prefs.getString("masque-transport","auto");
-        return "h2".equals(value)?"HTTP/2":"h3".equals(value)?"HTTP/3":"Авто";
+        switch (value) {
+            case "h2": return "MASQUE HTTP/2";
+            case "h3": return "MASQUE HTTP/3";
+            case "awg": return "AmneziaWG";
+            default: return "Авто";
+        }
     }
 
     private void editVps() {
@@ -743,8 +762,15 @@ public final class MainActivity extends Activity {
     }
 
     private void connect(boolean onlyWarp) {
-        try { Config.masque(prefs.getString("masque","")); }
-        catch(Exception error) { toast("Сначала импортируйте профиль MASQUE"); show(3); return; }
+        String transport = prefs.getString("masque-transport", "auto");
+        boolean hasAwg = !prefs.getString(WarpRoutes.ACCOUNT, "").isEmpty();
+        boolean needsMasque = !"awg".equals(transport) && !("auto".equals(transport) && hasAwg);
+        if (needsMasque) {
+            try { Config.masque(prefs.getString("masque","")); }
+            catch(Exception error) { toast("Добавьте профиль MASQUE или зарегистрируйте AmneziaWG"); show(3); return; }
+        } else if (!hasAwg) {
+            toast("Сначала зарегистрируйте AmneziaWG"); show(3); return;
+        }
         if(!onlyWarp) {
             try { Config.validate(prefs.getString("vps",""),prefs.getString("engine",Config.AUTO)); }
             catch(Exception error) { toast("Проверьте ссылку VPS и выбранное ядро"); return; }

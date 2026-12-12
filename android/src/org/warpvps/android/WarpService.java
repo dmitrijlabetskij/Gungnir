@@ -27,7 +27,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.EnumMap;
+import java.util.HashMap;
 import java.util.List;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
@@ -67,9 +67,11 @@ public final class WarpService extends VpnService {
     private ConnectivityManager.NetworkCallback networks;
     private Network strategyNetwork;
     private String strategyEntry = "";
-    private final EnumMap<Strategy, Double> strategyScores = new EnumMap<>(Strategy.class);
+    private final HashMap<String, Double> strategyScores = new HashMap<>();
 
     private enum Strategy {
+        H3_CATALOG(false, false, "", "", "HTTP/3 · SNI из каталога"),
+        H2_CATALOG(true, false, "", "", "HTTP/2 · SNI из каталога"),
         H2_SPLIT(true, false, "tcp", CONSUMER, "HTTP/2 · TCP split"),
         H3(false, false, "", CONSUMER, "HTTP/3 · QUIC"),
         H3_V6(false, true, "", CONSUMER, "HTTP/3 · QUIC IPv6"),
@@ -105,6 +107,16 @@ public final class WarpService extends VpnService {
             this.title = title;
             this.port = port;
         }
+    }
+
+    private static final class Route {
+        final Strategy masque;
+        final WarpRoutes.Awg awg;
+        Route(Strategy masque) { this.masque = masque; this.awg = null; }
+        Route(WarpRoutes.Awg awg) { this.masque = null; this.awg = awg; }
+        String key() { return awg == null ? masque.name() : awg.key(); }
+        String title() { return awg == null ? masque.title : "AmneziaWG · " + awg.profile + " · MTU " + awg.mtu + " · " + awg.endpoint; }
+        boolean usesCatalogSni() { return awg == null ? masque.sni.isEmpty() : "QUIC".equals(awg.profile) || "DNS".equals(awg.profile); }
     }
 
     @Override public void onCreate() {
@@ -210,7 +222,7 @@ public final class WarpService extends VpnService {
         }
         String vps = sessionLink;
         String engine;
-        JSONObject profile;
+        JSONObject profile = null, awgAccount = null;
         Store store = Store.open(this);
         org.json.JSONArray rules;
         File assets;
@@ -227,13 +239,23 @@ public final class WarpService extends VpnService {
             return;
         }
         String transport = preferences.getString("masque-transport", "auto");
-        if (entry != null && entry.tcpOnly && "h3".equals(transport)) {
+        boolean tcpOnly = entry != null && entry.tcpOnly;
+        if (tcpOnly && ("h3".equals(transport) || "awg".equals(transport))) {
             publish("Первичный сервер поддерживает только TCP. Выберите Авто или HTTP/2");
             return;
         }
         try {
-            profile = Config.masque(preferences.getString("masque", ""));
-            engine = warpOnly ? "MASQUE" : Config.engine(vps, sessionEngine);
+            String savedMasque = preferences.getString("masque", "");
+            if (!"awg".equals(transport) && !savedMasque.isEmpty()) profile = Config.masque(savedMasque);
+            String savedAwg = preferences.getString(WarpRoutes.ACCOUNT, "");
+            if (!tcpOnly && ("auto".equals(transport) || "awg".equals(transport)) && !savedAwg.isEmpty()) {
+                awgAccount = new JSONObject(savedAwg);
+            }
+            if (profile == null && awgAccount == null) {
+                publish("В настройках нужен профиль для выбранного транспорта WARP");
+                return;
+            }
+            engine = warpOnly ? "WARP" : Config.engine(vps, sessionEngine);
             if (!warpOnly) Config.validate(vps, engine);
             Store.Routing routing=store.routing();
             rules = routing.rules;
@@ -257,47 +279,102 @@ public final class WarpService extends VpnService {
                 strategyEntry = entryText;
                 strategyScores.clear();
             }
-            List<Strategy> order = new ArrayList<>(Arrays.asList(Strategy.values()));
+            List<Strategy> masqueOrder = new ArrayList<>(Arrays.asList(Strategy.values()));
             NetworkCapabilities caps = connectivity.getNetworkCapabilities(network);
             if (entry != null) {
-                order.remove(Strategy.H2);
-                order.add(0, Strategy.H2);
-                order.remove(Strategy.H3);
-                order.add(1, Strategy.H3);
+                masqueOrder.remove(Strategy.H2);
+                masqueOrder.add(0, Strategy.H2);
+                masqueOrder.remove(Strategy.H3);
+                masqueOrder.add(1, Strategy.H3);
             } else if (caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) {
-                order.remove(Strategy.H2_CLOUDFLARE_SNI);
-                order.add(0, Strategy.H2_CLOUDFLARE_SNI);
+                masqueOrder.remove(Strategy.H2_CLOUDFLARE_SNI);
+                masqueOrder.add(0, Strategy.H2_CLOUDFLARE_SNI);
             }
             String saved = preferences.getString(key, "");
-            order.sort((left, right) -> Double.compare(
-                    strategyScores.getOrDefault(right, right.name().equals(saved) ? 1.0 : 0.0),
-                    strategyScores.getOrDefault(left, left.name().equals(saved) ? 1.0 : 0.0)));
             LinkProperties links = connectivity.getLinkProperties(network);
             boolean ipv6Route = entry != null || links == null || links.getRoutes().stream().anyMatch(route ->
                     route.isDefaultRoute() && route.getDestination().getAddress() instanceof Inet6Address);
-            for (Strategy strategy : order) {
-                if (!current(attempt)) break;
-                if (!candidate.entryRunning()) throw new IOException("Первичный сервер не запустился");
+            WarpRoutes catalog = WarpRoutes.load(this);
+            String sniKey = key + "-sni";
+            String nextSni = catalog.sni(network.getNetworkHandle(), failures);
+            String sni = failures == 0 ? preferences.getString(sniKey, nextSni) : nextSni;
+            List<Route> order = new ArrayList<>();
+            if (profile != null) for (Strategy strategy : masqueOrder) {
                 if (("h2".equals(transport) && !strategy.http2) || ("h3".equals(transport) && strategy.http2)) continue;
-                if (entry != null && entry.tcpOnly && !strategy.http2) continue;
+                if (tcpOnly && !strategy.http2) continue;
                 if (strategy.ipv6 && !ipv6Route) continue;
+                if (strategy == Strategy.H2_CATALOG && profile.optString("endpoint_v4").isEmpty()) continue;
                 String endpoint = "endpoint_" + (strategy.http2 ? "h2_" : "") + (strategy.ipv6 ? "v6" : "v4");
                 if ((!strategy.http2 || strategy.ipv6) && profile.optString(endpoint).isEmpty()) continue;
+                order.add(new Route(strategy));
+            }
+            boolean slowSearch = failures > 0 || entry != null;
+            List<WarpRoutes.Awg> pending = new ArrayList<>();
+            if (awgAccount != null) {
+                pending = catalog.amnezia(awgAccount, ipv6Route, saved,
+                        entry==null && caps!=null && caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR));
+                if (!pending.isEmpty() && pending.get(0).key().equals(saved))
+                    order.add(0,new Route(pending.remove(0)));
+            }
+            order.sort((left, right) -> Double.compare(
+                    strategyScores.getOrDefault(right.key(), right.key().equals(saved) ? 1.0 : 0.0),
+                    strategyScores.getOrDefault(left.key(), left.key().equals(saved) ? 1.0 : 0.0)));
+            int searchAt = Math.min(order.size(), Math.max(entry == null ? 0 : 2,
+                    !order.isEmpty() && order.get(0).key().equals(saved) ? 1 : 0));
+            for (int index=0; index<order.size() || !pending.isEmpty(); index++) {
+                if (!current(attempt)) break;
+                if (!candidate.entryRunning()) throw new IOException("Первичный сервер не запустился");
+                if (index==searchAt && !pending.isEmpty()) {
+                    candidate.stopChildren();
+                    publish("Поиск AmneziaWG · каталог " + catalog.version);
+                    List<Route> found = candidate.findAwg(attempt,awgAccount,pending,sni,slowSearch);
+                    if (!current(attempt)) break;
+                    List<WarpRoutes.Awg> alternatives = WarpRoutes.alternatives(pending);
+                    if (found.isEmpty()) {
+                        publish("Поиск AmneziaWG · другие профили");
+                        found = candidate.findAwg(attempt,awgAccount,alternatives,sni,slowSearch);
+                        if (!current(attempt)) break;
+                        if (found.isEmpty()) {
+                            // A short probe deadline can miss slow networks.
+                            for (int i=0;i<Math.min(3,pending.size());i++) found.add(new Route(pending.get(i)));
+                        }
+                    } else {
+                        for (WarpRoutes.Awg other : alternatives) found.add(new Route(other));
+                    }
+                    // Keep MASQUE reachable if many handshakes succeed without data.
+                    int position = index;
+                    for (int i=0;i<found.size();i++) {
+                        if (i>=3 && position<order.size()) position++;
+                        order.add(position++,found.get(i));
+                    }
+                    pending.clear();
+                }
+                Route route = order.get(index);
                 candidate.stopChildren();
-                publish("Проверка " + strategy.title);
+                publish("Проверка " + route.title());
                 boolean ready = false;
                 boolean verified = false;
                 long started = SystemClock.elapsedRealtime();
                 try {
-                    candidate.startMasque(profile, strategy);
-                    long deadline = SystemClock.elapsedRealtime() + 5600;
+                    if (route.awg == null) candidate.startMasque(profile, route.masque, sni);
+                    else candidate.startAwg(awgAccount, route.awg, sni);
+                    boolean masque = route.awg == null;
+                    int timeout = slowSearch ? (masque ? 5600 : 4500) : (masque ? 3200 : 2000);
+                    if (!slowSearch && route.key().equals(saved)) timeout += 800;
+                    long deadline = started + timeout;
                     while (current(attempt) && candidate.entryRunning() && candidate.masque.isAlive()
                             && SystemClock.elapsedRealtime() < deadline) {
-                        if (Probe.check(candidate.warpPort, candidate.password, true)) {
+                        if (Probe.check(candidate.warpPort, candidate.password, true, deadline)) {
                             ready = true;
                             break;
                         }
-                        Thread.sleep(100);
+                        long remaining = deadline - SystemClock.elapsedRealtime();
+                        if (remaining <= 0) break;
+                        Thread.sleep(Math.min(100, remaining));
+                    }
+                    if (current(attempt)) {
+                        android.util.Log.i("Gungnir",route.title()+" WARP verified="+ready
+                                +" elapsedMs="+(SystemClock.elapsedRealtime()-started));
                     }
                     if (!ready || !current(attempt)) continue;
                     warpWorked = true;
@@ -306,23 +383,27 @@ public final class WarpService extends VpnService {
                     deadline = SystemClock.elapsedRealtime() + 6500;
                     while (current(attempt) && candidate.entryRunning() && candidate.xray.isAlive()
                             && SystemClock.elapsedRealtime() < deadline) {
-                        if (Probe.check(candidate.probePort, candidate.password, false)) {
+                        if (Probe.check(candidate.probePort, candidate.password, false, deadline)) {
                             if (!current(attempt)) break;
                             verified = true;
-                            preferences.edit().putString(key, strategy.name()).apply();
+                            SharedPreferences.Editor history = preferences.edit().putString(key, route.key());
+                            if (route.usesCatalogSni()) history.putString(sniKey, sni);
+                            history.apply();
                             access = new Access(candidate.warpPort,candidate.probePort,candidate.password,engine);
-                            publish("Подключено · " + engine + " · " + strategy.title);
+                            publish("Подключено · " + engine + " · " + route.title());
                             monitor(attempt, candidate);
                             return;
                         }
-                        Thread.sleep(130);
+                        long remaining = deadline - SystemClock.elapsedRealtime();
+                        if (remaining <= 0) break;
+                        Thread.sleep(Math.min(130, remaining));
                     }
                 } catch (IOException | RuntimeException error) {
                     // A candidate may fail during startup. The next one uses fresh local ports.
                 } finally {
-                    if (current(attempt)) {
+                    if (current(attempt) && (route.awg == null || verified || route.key().equals(saved))) {
                         double elapsed = (SystemClock.elapsedRealtime() - started) / 1000.0;
-                        strategyScores.put(strategy, verified ? 1.0 + 1.0 / (1.0 + elapsed) : ready ? -0.5 : -1.0);
+                        strategyScores.put(route.key(), verified ? 1.0 + 1.0 / (1.0 + elapsed) : ready ? -0.5 : -1.0);
                     }
                 }
             }
@@ -334,9 +415,10 @@ public final class WarpService extends VpnService {
         }
         closeSession();
         if (current(attempt)) {
-            publish(!warpWorked ? (entry == null ? "Стратегии MASQUE не подключились"
-                    : "MASQUE не подключился через первичный сервер") :
-                    warpOnly ? "MASQUE доступен, но системный VPN не запустился" : "MASQUE доступен, но VPS не ответил");
+            publish(!warpWorked ? (entry == null ? ("auto".equals(transport) && awgAccount == null
+                    ? "MASQUE недоступен. В настройках можно зарегистрировать AmneziaWG" : "Стратегии WARP не подключились")
+                    : "WARP не подключился через первичный сервер") :
+                    warpOnly ? "WARP доступен, но системный VPN не запустился" : "WARP доступен, но VPS не ответил");
             long delay = Math.min(300_000, 30_000L << Math.min(failures, 4));
             reconnect(delay, failures + 1);
         }
@@ -348,7 +430,7 @@ public final class WarpService extends VpnService {
             if (!active.entryRunning() || !active.masque.isAlive() || !active.xray.isAlive()
                     || (active.sing != null && !active.sing.isAlive())
                     || (active.direct != null && !active.direct.isAlive())
-                    || !Probe.check(active.probePort, active.password, false)) {
+                    || !Probe.checkActive(active.probePort, active.password)) {
                 publish("Восстановление соединения…");
                 reconnect(0, 0);
             } else {
@@ -426,12 +508,14 @@ public final class WarpService extends VpnService {
             return entryPort == 0 || (entryCore.isAlive() && entryDirect.isAlive());
         }
 
-        void startMasque(JSONObject profile, Strategy strategy) throws IOException {
+        void startMasque(JSONObject profile, Strategy strategy, String sni) throws IOException, org.json.JSONException {
             warpPort = port();
-            File file = write("masque.json", profile);
+            JSONObject config = strategy == Strategy.H2_CATALOG
+                    ? new JSONObject(profile.toString()).put("endpoint_h2_v4", profile.getString("endpoint_v4")) : profile;
+            File file = write("masque.json", config);
             List<String> args = new ArrayList<>(Arrays.asList(binary("libwarp_android.so"), "masque",
                     "@" + broker.address, "--config", file.getAbsolutePath(), "socks", "--bind", "127.0.0.1",
-                    "--port", Integer.toString(warpPort), "--sni-address", strategy.sni,
+                    "--port", Integer.toString(warpPort), "--sni-address", strategy.sni.isEmpty() ? sni : strategy.sni,
                     "--connect-port", Integer.toString(strategy.port),
                     "--dns", "1.1.1.1", "--username", "warp", "--password", password,
                     "--always-reconnect", "--reconnect-delay", "3s"));
@@ -442,11 +526,65 @@ public final class WarpService extends VpnService {
             }
             ProcessBuilder process = process(args);
             process.environment().put("WARP_TLS_SPLIT", strategy.split);
+            attachEntry(process);
+            masque = process.start();
+        }
+
+        List<Route> findAwg(int attempt, JSONObject account, List<WarpRoutes.Awg> routes, String sni, boolean slowSearch)
+                throws InterruptedException {
+            List<Route> hits = new ArrayList<>();
+            Process check = null;
+            try {
+                org.json.JSONArray endpoints = new org.json.JSONArray();
+                for (WarpRoutes.Awg route : routes)
+                    endpoints.put(new JSONObject().put("Endpoint",route.endpoint).put("Profile",route.profile));
+                byte[] request = new JSONObject().put("Account",account).put("SNI",sni).put("Routes",endpoints).put("Slow",slowSearch)
+                        .toString().getBytes(StandardCharsets.UTF_8);
+                ProcessBuilder builder = process(Arrays.asList(binary("libwarp_android.so"),"check-awg","@"+broker.address))
+                        .redirectOutput(ProcessBuilder.Redirect.PIPE);
+                attachEntry(builder);
+                check = builder.start();
+                try (java.io.OutputStream stdin = check.getOutputStream()) { stdin.write(request); }
+                long deadline = SystemClock.elapsedRealtime() + (slowSearch ? 16000 : 9500);
+                while (!check.waitFor(100,TimeUnit.MILLISECONDS)) {
+                    if (!current(attempt) || !entryRunning() || SystemClock.elapsedRealtime()>deadline) return hits;
+                }
+                if (check.exitValue()!=0) return hits;
+                org.json.JSONArray results = new org.json.JSONArray(new String(Store.read(check.getInputStream(),256),
+                        StandardCharsets.UTF_8));
+                List<WarpRoutes.Awg> ranked = new ArrayList<>();
+                for (int i=0;i<results.length();i++) ranked.add(routes.get(results.getInt(i)));
+                for (WarpRoutes.Awg route : WarpRoutes.diversify(ranked)) hits.add(new Route(route));
+                android.util.Log.i("Gungnir","AWG handshakes " + hits.size() + "/" + routes.size());
+                if (!hits.isEmpty()) {
+                    WarpRoutes.Awg best = hits.get(0).awg;
+                    for (int mtu : new int[]{1200,1100})
+                        hits.add(Math.min(hits.size(),mtu==1200 ? 3 : 6),new Route(new WarpRoutes.Awg(best.endpoint,best.profile,mtu)));
+                }
+            } catch (IOException | org.json.JSONException error) {
+                // A failed helper must not prevent ordinary tunnel attempts.
+            } finally {
+                terminate(check);
+            }
+            return hits;
+        }
+
+        void startAwg(JSONObject registration, WarpRoutes.Awg route, String sni) throws IOException, org.json.JSONException {
+            warpPort = port();
+            byte[] request = new JSONObject().put("Account", registration).put("Endpoint", route.endpoint)
+                    .put("Profile", route.profile).put("MTU", route.mtu).put("SNI", sni)
+                    .put("Password", password).put("Port", warpPort).toString().getBytes(StandardCharsets.UTF_8);
+            ProcessBuilder process = process(Arrays.asList(binary("libwarp_android.so"), "awg", "@"+broker.address));
+            attachEntry(process);
+            masque = process.start();
+            try (java.io.OutputStream stdin = masque.getOutputStream()) { stdin.write(request); }
+        }
+
+        private void attachEntry(ProcessBuilder process) {
             if (entryPort != 0) {
                 process.environment().put("GUNGNIR_ENTRY_SOCKS", "127.0.0.1:" + entryPort);
                 process.environment().put("GUNGNIR_ENTRY_PASSWORD", password);
             }
-            masque = process.start();
         }
 
         void startXray(String link,String engine,org.json.JSONArray rules,File assets) throws Exception {

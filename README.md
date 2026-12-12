@@ -1,14 +1,14 @@
 # Gungnir
 
-VPN-клиент для Android и Linux. Gungnir подключается к VPS через Cloudflare WARP по MASQUE и подбирает транспорт HTTP/2 или HTTP/3 по результату HTTPS-проверки через выбранный сервер.
+VPN-клиент для Android и Linux. Gungnir подключается к VPS через Cloudflare WARP и выбирает маршрут по результату HTTPS-проверки через выбранный сервер. Android поддерживает AmneziaWG и MASQUE, Linux — MASQUE HTTP/2 и HTTP/3.
 
 ```text
-Устройство → Cloudflare WARP (MASQUE) → VPS → интернет
+Устройство → Cloudflare WARP → VPS → интернет
 ```
 
 | Платформа | Интерфейс | Сборка |
 | --- | --- | --- |
-| Android 8+ · ARM64 | Графический интерфейс | `Gungnir-Android-0.1.0-alpha8-arm64-v8a.apk` |
+| Android 8+ · ARM64 | Графический интерфейс | `Gungnir-Android-0.1.0-alpha12-arm64-v8a.apk` |
 | Linux · x86_64 | Интерактивное меню в терминале и CLI | `Gungnir-0.1.18-x86_64.AppImage` |
 
 Скрипты сборки складывают APK и AppImage в `dist/`.

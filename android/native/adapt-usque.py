@@ -48,6 +48,15 @@ replace("tlsConn := tls.Client(conn, tlsConfig)", """if WrapHTTP2Socket != nil {
 \t\t\t\ttlsConn := tls.Client(conn, tlsConfig)""")
 path.write_text(text)
 
+path = Path(sys.argv[1]) / "api" / "cloudflare.go"
+text = path.read_text()
+replace('serial, err := internal.GenerateRandomAndroidSerial()', '''return RegisterWithWireGuardKey(model, locale, jwt, acceptTos, wgKey)
+}
+
+func RegisterWithWireGuardKey(model, locale, jwt string, acceptTos bool, wgKey string) (*models.AccountData, error) {
+    serial, err := internal.GenerateRandomAndroidSerial()''')
+path.write_text(text)
+
 # The Android client uses Cloudflare's current device API hostname.
 path = Path(sys.argv[1]) / "internal" / "consts.go"
 text = path.read_text()

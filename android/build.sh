@@ -53,6 +53,8 @@ cp -- "$android_dir"/native/*.go "$work/usque/androidport/"
 python3 "$android_dir/native/adapt-usque.py" "$work/usque"
 (
     cd "$work/usque"
+    "$go_bin" mod edit -require=github.com/amnezia-vpn/amneziawg-go/v3@v3.1.20261117-0.20261209175726-1015ffbe5c7c
+    cat "$android_dir/native/awg.go.sum" >> go.sum
     "$go_bin" test ./androidport
     GOOS=android GOARCH=arm64 CGO_ENABLED=0 "$go_bin" build -trimpath -buildvcs=false -ldflags="-s -w" \
         -o "$work/stage/lib/arm64-v8a/libwarp_android.so" ./androidport
@@ -64,6 +66,9 @@ cp "$root/LICENSE" "$work/stage/assets/licenses/Gungnir.txt"
 cp "$work/usque/LICENSE.md" "$work/stage/assets/licenses/usque.txt"
 unzip -p "$work/xray.zip" LICENSE > "$work/stage/assets/licenses/Xray.txt"
 cp "$android_dir/THIRD_PARTY_NOTICES.md" "$work/stage/assets/licenses/Notices.md"
+cp "$android_dir/assets/warp-routes.json" "$work/stage/assets/warp-routes.json"
+cp "$android_dir/assets/ByeByeRKN-LICENSE" "$work/stage/assets/licenses/ByeByeRKN.txt"
+cp "$android_dir/assets/amneziawg-go-LICENSE" "$work/stage/assets/licenses/amneziawg-go.txt"
 
 mkdir -p "$work/res/drawable-nodpi"
 cp -r "$android_dir/res/." "$work/res"
@@ -83,7 +88,7 @@ if [[ ! -f "$key" ]]; then
     "$keytool" -genkeypair -keystore "$key" -storepass android -keypass android -alias androiddebugkey \
         -dname 'CN=Gungnir Debug,O=Gungnir,C=US' -keyalg RSA -keysize 2048 -validity 3650
 fi
-apk="$out/Gungnir-Android-0.1.0-alpha8-arm64-v8a.apk"
+apk="$out/Gungnir-Android-0.1.0-alpha12-arm64-v8a.apk"
 "$tool_dir/apksigner" sign --ks "$key" --ks-key-alias androiddebugkey --ks-pass pass:android \
     --key-pass pass:android --out "$apk" "$work/aligned.apk"
 "$tool_dir/apksigner" verify --verbose "$apk"

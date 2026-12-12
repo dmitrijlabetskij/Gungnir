@@ -27,6 +27,8 @@ func run() error {
 			return httpCommand()
 		case "catalog":
 			return catalogCommand()
+		case "register-awg":
+			return registerAWG()
 		}
 	}
 	if len(os.Args) < 3 {
@@ -34,6 +36,10 @@ func run() error {
 	}
 	mode, path := os.Args[1], os.Args[2]
 	switch mode {
+	case "check-awg":
+		return checkAWG(path)
+	case "awg":
+		return runAWG(path)
 	case "direct":
 		return directCommand(path)
 	case "register":

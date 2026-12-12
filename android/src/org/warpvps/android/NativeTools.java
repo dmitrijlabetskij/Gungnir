@@ -133,15 +133,9 @@ final class NativeTools {
         File file=File.createTempFile("masque-register-",".json",context.getCacheDir());
         file.delete();
         try {
-            List<String> addresses=new ArrayList<>();
-            try {
-                for(InetAddress ip:InetAddress.getAllByName("api.devices.cloudflare.com")) addresses.add(ip.getHostAddress());
-            } catch(java.net.UnknownHostException ignored) {
-                // The native registration client also has Cloudflare's published API addresses.
-            }
             ProcessBuilder builder=new ProcessBuilder(binary("libwarp_android.so"),"register","-","--config",file.getAbsolutePath(),
                     "register","--accept-tos","--model","Android","--name",context.getApplicationInfo().loadLabel(context.getPackageManager())+" Android");
-            builder.environment().put("WARP_REGISTRATION_IPS",String.join(",",addresses));
+            registrationAddresses(builder);
             Process child=builder.redirectOutput(new File("/dev/null")).redirectError(new File("/dev/null")).start();
             try {
                 if(!child.waitFor(30,TimeUnit.SECONDS) || child.exitValue()!=0 || !file.isFile())
@@ -153,6 +147,29 @@ final class NativeTools {
                 return profile;
             }
         } finally { file.delete(); }
+    }
+
+    String registerAwg() throws Exception {
+        ProcessBuilder builder = new ProcessBuilder(binary("libwarp_android.so"), "register-awg")
+                .redirectError(new File("/dev/null"));
+        registrationAddresses(builder);
+        Process child = builder.start();
+        try {
+            if (!child.waitFor(20,TimeUnit.SECONDS) || child.exitValue()!=0) {
+                throw new IOException("Cloudflare не завершил регистрацию AmneziaWG");
+            }
+            return new JSONObject(new String(Store.read(child.getInputStream(),16384),StandardCharsets.UTF_8)).toString();
+        } finally { stop(child); }
+    }
+
+    private static void registrationAddresses(ProcessBuilder builder) {
+        List<String> addresses=new ArrayList<>();
+        try {
+            for(InetAddress ip:InetAddress.getAllByName("api.devices.cloudflare.com")) addresses.add(ip.getHostAddress());
+        } catch(java.net.UnknownHostException ignored) {
+            // The native registration client also has Cloudflare's published API addresses.
+        }
+        builder.environment().put("WARP_REGISTRATION_IPS",String.join(",",addresses));
     }
 
     Process process(String... args) throws IOException {
