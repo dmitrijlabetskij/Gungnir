@@ -472,16 +472,21 @@ fn routing_settings(screen: &mut Screen) -> Result<Option<String>> {
     let mut selected = 0;
     let details = [
         "Отрабатывает первое совпавшее правило. Остальной трафик идёт через VPS.".into(),
-        "Изменения применяются при следующем подключении.".into(),
+        "Пинг через прокси проверяет VPS. Для проверки правил используйте системный маршрут.".into(),
     ];
     loop {
-        let total = settings.entries.len() + 3;
+        let connected = proxy::active();
+        let first_rule = if connected { 5 } else { 3 };
+        let total = settings.entries.len() + first_rule;
+        selected = selected.min(total - 1);
         let choice = screen.menu("Маршрутизация", &details, &mut selected, total, |i| match i {
             0 => "Добавить домен, IP-адрес или сеть".into(),
             1 => "Загрузить набор из репозитория".into(),
             2 => "Каталог Loyalsoldier".into(),
+            3 if connected => "Переподключить и применить правила".into(),
+            4 if connected => "Проверить URL по правилам".into(),
             i => {
-                let entry = &settings.entries[i - 3];
+                let entry = &settings.entries[i - first_rule];
                 format!("{} · {}", entry.name, entry.action.label())
             }
         })?;
@@ -490,7 +495,28 @@ fn routing_settings(screen: &mut Screen) -> Result<Option<String>> {
             0 => add_manual_route(screen, &mut settings),
             1 => add_repository_route(screen, &mut settings),
             2 => loyalsoldier_settings(screen, &mut settings),
-            index => edit_route(screen, &mut settings, index - 3),
+            3 if connected => {
+                screen.command("Отключение", &["disconnect"], true)?;
+                return screen.command("Применение правил", &["connect"], true);
+            }
+            4 if connected => {
+                if let Some(url) = screen.input("Проверка системного маршрута", "Введите URL HTTP(S)", false)? {
+                    screen.busy("Проверка системного маршрута")?;
+                    let result = crate::http::request(&url, &[
+                        "--noproxy", "*", "--connect-timeout", "6", "--max-time", "12",
+                        "--output", "/dev/null", "--write-out", "HTTP %{http_code}",
+                    ], None, 128);
+                    match result {
+                        Ok(status) => screen.text("Системный маршрут", &String::from_utf8_lossy(&status))?,
+                        Err(error) => screen.text("Системный маршрут", &error)?,
+                    }
+                }
+                if screen.quit {
+                    return Ok(None);
+                }
+                continue;
+            }
+            index => edit_route(screen, &mut settings, index - first_rule),
         };
         match result {
             Ok(true) => {
@@ -498,7 +524,6 @@ fn routing_settings(screen: &mut Screen) -> Result<Option<String>> {
                     screen.text("Ошибка сохранения правил", &error)?;
                     settings = routing::Settings::load()?;
                 }
-                selected = selected.min(settings.entries.len() + 2);
             }
             Ok(false) => {}
             Err(error) => screen.text("Ошибка маршрутизации", &error)?,

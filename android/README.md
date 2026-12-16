@@ -28,7 +28,7 @@
 
 ```bash
 ./android/build.sh
-adb install -r dist/Gungnir-Android-0.1.0-alpha12-arm64-v8a.apk
+adb install -r dist/Gungnir-Android-0.1.0-alpha13-arm64-v8a.apk
 ```
 
 Сборка использует локальный отладочный ключ в `dist`. Для проверки переключите телефон с Wi‑Fi на мобильную сеть, дождитесь переподключения и запустите «Пинг через прокси».

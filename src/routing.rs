@@ -250,6 +250,9 @@ impl Settings {
             return Ok(base);
         }
         let mut config: Value = serde_json::from_str(&base).map_err(|e| e.to_string())?;
+        if let Some(dns) = config.get_mut("dns").and_then(Value::as_object_mut) {
+            dns.insert("reverse_mapping".into(), json!(true));
+        }
         let rules = config["route"]["rules"].as_array_mut().ok_or("в конфигурации отсутствуют маршруты")?;
         // The authenticated SOCKS inbound remains an unconditional route to the selected VPS.
         rules.insert(1, json!({"inbound":"tun-in","action":"sniff"}));
@@ -281,7 +284,7 @@ mod tests {
 
     #[test]
     fn adds_prioritized_tun_rules_after_the_probe_and_dns() {
-        let base = json!({"route":{"final":"exit","rules":[
+        let base = json!({"dns":{"final":"doh"},"route":{"final":"exit","rules":[
             {"inbound":"probe-in","action":"route","outbound":"exit"},
             {"protocol":"dns","action":"hijack-dns"}
         ]}});
@@ -291,6 +294,7 @@ mod tests {
         ], ..Settings::default() };
         let config: Value = serde_json::from_str(&settings.apply(base.to_string()).unwrap()).unwrap();
         let route = &config["route"];
+        assert_eq!(config["dns"]["reverse_mapping"], true);
         assert_eq!(route["rules"][0]["inbound"], "probe-in");
         assert_eq!(route["rules"][1]["action"], "sniff");
         assert_eq!(route["rules"][2]["action"], "hijack-dns");

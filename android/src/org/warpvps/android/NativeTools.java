@@ -72,6 +72,23 @@ final class NativeTools {
         throw new IOException("Слишком много перенаправлений HTTPS");
     }
 
+    int checkSystemRoute(String url) throws IOException {
+        Store.checkURL(url);
+        URL target=new URL(url);
+        if(!"https".equals(target.getProtocol())) throw new IOException("Укажите URL HTTPS");
+        HttpURLConnection request=(HttpURLConnection)target.openConnection(Proxy.NO_PROXY);
+        request.setInstanceFollowRedirects(false);
+        request.setConnectTimeout(6000);
+        request.setReadTimeout(8000);
+        try {
+            return request.getResponseCode();
+        } catch(IOException error) {
+            throw new IOException("Сайт недоступен по системному маршруту",error);
+        } finally {
+            request.disconnect();
+        }
+    }
+
     JSONArray ping(String url,JSONArray ports,String password, Job job) throws Exception {
         Store.checkURL(url);
         JSONObject request=new JSONObject().put("url",url).put("ports",ports).put("password",password);

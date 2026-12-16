@@ -35,6 +35,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 public final class WarpService extends VpnService {
     static final String STOP = "org.warpvps.android.STOP";
+    static final String APPLY_ROUTES = "org.warpvps.android.APPLY_ROUTES";
     static final String WARP_ONLY = "org.warpvps.android.WARP_ONLY";
     static final String PREFERENCES = "warp-vps";
     private static final String CHANNEL = "warp-vps-tunnel";
@@ -141,6 +142,13 @@ public final class WarpService extends VpnService {
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
         if (intent != null && STOP.equals(intent.getAction())) {
             stopRequested();
+        } else if (intent != null && APPLY_ROUTES.equals(intent.getAction())) {
+            if (requested) {
+                publish("Применение правил маршрутизации…");
+                reconnect(0, 0);
+            } else {
+                stopSelf(startId);
+            }
         } else {
             requested = true;
             warpOnly = intent != null && WARP_ONLY.equals(intent.getAction());

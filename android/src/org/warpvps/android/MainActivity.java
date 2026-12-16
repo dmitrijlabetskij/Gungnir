@@ -487,7 +487,17 @@ public final class MainActivity extends Activity {
 
     private void routes() {
         frame("Маршрутизация",true);
-        add(content,text("Применяется первое совпавшее правило. Изменения вступят в силу после переподключения.",14,MUTED),0);
+        add(content,text("Применяется первое совпавшее правило. Новые правила вступают в силу при подключении.",14,MUTED),0);
+        if(WarpService.requested) {
+            status=text(WarpService.status,14,GREEN);
+            lastStatus=WarpService.status;
+            add(content,status,6);
+            add(content,button("Переподключить и применить правила",false,()->{
+                if(WarpService.requested) startService(new Intent(this,WarpService.class).setAction(WarpService.APPLY_ROUTES));
+                else routes();
+            }),8);
+            add(content,button("Проверить URL по правилам",false,this::checkSystemRoute),3);
+        }
         add(content,button("Добавить правило",true,this::addRule),12);
         add(content,button("Списки Loyalsoldier",false,this::catalog),3);
         try {
@@ -502,6 +512,30 @@ public final class MainActivity extends Activity {
                 add(entry,button("Действие и приоритет",false,()->editRule(position)),6);
             }
         } catch(Exception error) { toast("Не удалось прочитать правила"); }
+    }
+
+    private void checkSystemRoute() {
+        if(WarpService.access==null) { toast("Дождитесь подключения VPN"); return; }
+        EditText input=field("URL HTTPS",prefs.getString("ping-url",Store.DEFAULT_PING),false);
+        fieldDialog("Проверка системного маршрута",input,()->{
+            String url=value(input);
+            try { Store.checkURL(url); }
+            catch(IOException error) { input.setError(error.getMessage()); return false; }
+            if(!url.startsWith("https://")) { input.setError("Укажите URL HTTPS"); return false; }
+            runSystemRouteCheck(url);
+            return true;
+        });
+    }
+
+    private void runSystemRouteCheck(String url) {
+        WarpService.Access access=WarpService.access;
+        if(access==null) { toast("Дождитесь подключения VPN"); return; }
+        perform("Проверка системного маршрута…",()->{
+            int status=tools.checkSystemRoute(url);
+            if(WarpService.access!=access) throw new IOException("VPN изменился во время проверки");
+            return status;
+        },code->new AlertDialog.Builder(this).setTitle("Системный маршрут")
+                .setMessage("HTTP "+code).setPositiveButton("Закрыть",null).show());
     }
 
     private void addRule() {
